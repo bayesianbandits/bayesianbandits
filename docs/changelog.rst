@@ -1,8 +1,8 @@
 Changelog
 =========
 
-Unreleased
-----------
+1.6.0rc1 (2026-11-29)
+---------------------
 
 **New features**
 
@@ -28,7 +28,7 @@ Unreleased
 - Unpickling an ``EmpiricalBayesNormalRegressor`` saved before 1.5.0
   raises ``ValueError`` asking for a refit. 1.5.0 changed its state, so
   such a pickle loaded but failed at the first ``update`` or
-  ``state_dict``
+  ``state_dict`` (#329)
 - ``top_k`` slates from ``ThompsonSampling``, ``UpperConfidenceBound`` and
   ``EpsilonGreedy`` come best first with ties to the lower arm index, so
   the first slot is the ``top_k=None`` pick. The order was unspecified and
@@ -46,6 +46,11 @@ Unreleased
   faster at the default 1000 draws and bit-identical (#319)
 - ``EpsilonGreedy`` draws its exploration arms in one vectorized call.
   Seeded selections differ from 1.5.0; the distribution is unchanged (#318)
+
+**Infrastructure**
+
+- The ``cholmod`` extra requires ``scikit-sparse`` 0.5.1, which fixes a
+  memory leak in ``CholeskyFactor`` (#328)
 
 1.5.0 (2026-10-21)
 ------------------
