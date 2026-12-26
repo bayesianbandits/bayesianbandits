@@ -2966,9 +2966,25 @@ scipy.sparse.csc_array
         weighted_y_squared = y.T @ (y * effective_weights)
         # prior_quad already computed in both sparse and dense eta blocks above.
         posterior_quad = m_n.dot(eta)
-        b_n = prior_decay * self.b_ + 0.5 * (
-            weighted_y_squared + prior_quad - posterior_quad
-        )
+        residual_ss = weighted_y_squared + prior_quad - posterior_quad
+        quadratic_scale = weighted_y_squared + abs(prior_quad) + abs(posterior_quad)
+        if residual_ss <= np.sqrt(np.finfo(np.float64).eps) * quadratic_scale:
+            # The difference of large quadratic forms can lose even its sign.
+            # Evaluate the same objective as a sum of nonnegative terms only
+            # when cancellation makes the cheaper expression unreliable.
+            residual = y - X @ m_n
+            mean_shift = m_n - self.coef_
+            if self.sparse:
+                prior_shift = prior @ (prior_decay * mean_shift)
+            else:
+                # Dense precision matrices keep only the upper triangle current.
+                prior_shift = dsymv(prior_decay, prior, mean_shift)
+            residual_ss = (
+                residual.dot(effective_weights * residual)
+                + mean_shift.dot(prior_shift)
+                + reinjection * m_n.dot(m_n)
+            )
+        b_n = prior_decay * self.b_ + 0.5 * residual_ss
 
         # Posteriors become priors for the next batch
         self.cov_inv_ = V_n

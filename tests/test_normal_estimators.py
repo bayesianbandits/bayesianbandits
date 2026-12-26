@@ -11,6 +11,7 @@ from bayesianbandits import (
     ExponentialForgetting,
     NormalInverseGammaRegressor,
     NormalRegressor,
+    StabilizedForgetting,
 )
 
 
@@ -1636,3 +1637,77 @@ def test_normal_inverse_gamma_scale_factor_identity(sparse: bool) -> None:
     reg.decay(decay_rate=1.0)
 
     assert reg._precision_factor is original_factor
+
+
+@pytest.mark.parametrize("sparse", [True, False])
+@pytest.mark.parametrize("offset", [0.0, 1e7, -1e7])
+@pytest.mark.parametrize("incremental", [True, False])
+def test_normal_inverse_gamma_rate_survives_cancellation(
+    sparse: bool, offset: float, incremental: bool
+) -> None:
+    """A large prior mean must not turn a positive noise rate negative."""
+    X = np.ones((5, 1))
+    y = offset + np.array([0.001, -0.002, 0.003, -0.001, 0.002])
+    X_fit = sp.csc_array(X) if sparse else X
+    reg = NormalInverseGammaRegressor(
+        mu=offset, a=1.0, b=0.1, sparse=sparse, random_state=0
+    )
+
+    for n in range(1, len(y) + 1):
+        if incremental:
+            reg.partial_fit(X_fit[n - 1 : n], y[n - 1 : n])
+        else:
+            reg.fit(X_fit[:n], y[:n])
+        # Center first: this scalar oracle never subtracts large quadratics.
+        centered = y[:n] - offset
+        mean_shift = centered.sum() / (n + 1)
+        expected_b = 0.1 + 0.5 * (
+            np.square(centered - mean_shift).sum() + mean_shift**2
+        )
+        assert reg.b_ == pytest.approx(expected_b, rel=1e-9)
+        assert np.isfinite(reg.sample(X_fit[:1], size=3)).all()
+
+
+@pytest.mark.parametrize("sparse", [True, False])
+@pytest.mark.parametrize(
+    "forgetting", [None, ExponentialForgetting(0.9), StabilizedForgetting(1 - 1e-12)]
+)
+def test_normal_inverse_gamma_stable_rate_keeps_weights_and_forgetting(
+    sparse: bool, forgetting
+) -> None:
+    """The residual identity includes the forgotten prior and its floor."""
+    X = np.array([[1.0, 1.0], [1.0, -1.0], [0.0, 1.0]])
+    y = X @ np.array([1e7, -2e7]) + np.array([0.001, -0.002, 0.003])
+    X_fit = sp.csc_array(X) if sparse else X
+    reg = NormalInverseGammaRegressor(
+        mu=np.array([1e7, -2e7]), forgetting=forgetting, sparse=sparse, random_state=0
+    ).fit(X_fit, y)
+    precision = reg.cov_inv_.toarray() if sparse else reg.cov_inv_
+    precision = np.triu(precision) + np.triu(precision, 1).T
+    mean, rate = reg.coef_.copy(), reg.b_
+    weights = np.array([0.0, 0.25, 2.0])
+    decay = 1.0 if forgetting is None else forgetting.rate ** len(y)
+    effective = weights * (1.0 if forgetting is None else forgetting.rate) ** np.arange(
+        len(y) - 1, -1, -1
+    )
+    floor = 1 - decay if isinstance(forgetting, StabilizedForgetting) else 0.0
+
+    reg.partial_fit(X_fit, y, sample_weight=weights)
+    residual, shift = y - X @ reg.coef_, reg.coef_ - mean
+    expected_b = decay * rate + 0.5 * (
+        residual @ (effective * residual)
+        + decay * shift @ precision @ shift
+        + floor * (reg.coef_ @ reg.coef_)
+    )
+    assert reg.b_ == pytest.approx(expected_b, rel=1e-9)
+    assert np.isfinite(reg.sample(X_fit, size=3)).all()
+
+
+@pytest.mark.parametrize("sparse", [True, False])
+def test_normal_inverse_gamma_preserves_a_small_positive_rate(sparse: bool) -> None:
+    X = np.ones((2, 1))
+    X_fit = sp.csc_array(X) if sparse else X
+    reg = NormalInverseGammaRegressor(mu=1e7, b=1e-12, sparse=sparse)
+    reg.fit(X_fit, np.full(2, 1e7))
+    # Roundoff in the solved mean contributes O(eps**2 * mu**2).
+    assert reg.b_ == pytest.approx(1e-12, rel=1e-4, abs=0)
