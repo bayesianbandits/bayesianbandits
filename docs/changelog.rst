@@ -19,7 +19,7 @@ Unreleased
 - ``LipschitzContextualAgent.pull_with_probabilities`` featurizes the batch
   once. Under ``ThompsonSampling`` a large batch was featurized again in
   pieces, which gave wrong probabilities for an ``arm_featurizer`` whose
-  output for one context depends on the others
+  output for one context depends on the others (#338)
 
 1.6.0 (2026-12-20)
 ------------------
