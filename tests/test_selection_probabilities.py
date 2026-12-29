@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Sequence, Sized, cast
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 import scipy.sparse as sp
 from numpy.typing import NDArray
@@ -16,6 +17,7 @@ from bayesianbandits import (
     Agent,
     AgentPipeline,
     Arm,
+    ArmFeaturizer,
     ContextualAgent,
     EpsilonGreedy,
     GammaRegressor,
@@ -725,6 +727,45 @@ def test_thompson_sampling_probabilities_with_sparse_contexts(fmt: str) -> None:
     tokens, probs = agent.pull_with_probabilities(X.asformat(fmt))
     assert len(tokens) == 6 and probs.shape == (6, 3)
     assert np.allclose(probs.sum(axis=1), 1.0)
+
+
+@pytest.mark.parametrize("fmt", ["dense", "coo", "dataframe", "list"])
+def test_redraws_slice_the_featurized_batch(
+    monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    """A featurizer may read the whole batch, so a chunk of contexts must
+    not be featurized again on its own."""
+    from bayesianbandits.policies import _thompson_sampling
+
+    # 2 arms x 100 draws: two contexts a chunk, which leaves the third alone
+    monkeypatch.setattr(_thompson_sampling, "_PROPENSITY_CHUNK_ELEMS", 400)
+    convert: Any = {
+        "dense": np.asarray,
+        "coo": sp.coo_array,
+        "dataframe": pd.DataFrame,
+        "list": np.ndarray.tolist,
+    }[fmt]
+
+    class Centered(ArmFeaturizer[int]):
+        def transform(self, X: Any, *, action_tokens: Sequence[int]) -> Any:
+            Z = X - X.mean(axis=0)
+            return convert(np.vstack([Z * token for token in action_tokens]))
+
+    x = np.linspace(-1, 1, 200)[:, None]
+    agent = LipschitzContextualAgent(
+        [Arm(1), Arm(-1)],
+        ThompsonSampling(propensity_samples=100),
+        arm_featurizer=Centered(),
+        learner=NormalRegressor(alpha=1.0, beta=1.0, sparse=fmt == "coo").fit(
+            sp.csc_array(x) if fmt == "coo" else x, 3 * x[:, 0]
+        ),
+        random_seed=0,
+    )
+
+    tokens, probs = agent.pull_with_probabilities(np.array([[5.0], [2.0], [2.0]]))
+
+    assert tokens == [1, -1, -1]
+    assert probs.tolist() == [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
 
 
 @pytest.mark.parametrize("top_k", [None, 2])
