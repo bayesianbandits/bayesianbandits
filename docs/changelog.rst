@@ -1,6 +1,15 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+**Bug fixes**
+
+- ``NormalInverseGammaRegressor`` computes the posterior rate from residuals
+  to avoid loss of precision with large prior means or nearly collinear
+  features (#332)
+
 1.6.0 (2026-12-20)
 ------------------
 
