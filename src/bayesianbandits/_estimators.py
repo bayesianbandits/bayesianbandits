@@ -2923,34 +2923,17 @@ scipy.sparse.csc_array
         # Apply weights to y for the linear term
         y_weighted = y * effective_weights
 
-        prior_quad = 0.0  # set below in both branches
         if self.sparse:
-            # Compute prior term and extract prior_quad before adding
-            # the data term, mirroring the dense path optimisation.
-            prior_cov_coef = prior @ (prior_decay * self.coef_)
-            prior_quad = float(self.coef_.dot(prior_cov_coef))
-            eta = prior_cov_coef + X.T @ y_weighted
+            eta = prior @ (prior_decay * self.coef_) + X.T @ y_weighted
             eta = cast(NDArray[np.float64], eta)
             assert isinstance(V_n, csc_array)
             factor: PrecisionFactor = self._sparse_factor(V_n)
             m_n = factor.solve(eta)
             self._precision_factor = factor
         else:
-            # Inline compute_eta_dense to reuse the intermediate dsymv
-            # result for prior_quad, saving one O(p²) matvec.
-            prior_cov_coef = dsymv(prior_decay, prior, self.coef_)
-            prior_quad = self.coef_.dot(prior_cov_coef)
-            # eta = prior_decay * cov_inv @ coef + X^T @ y_weighted
             assert isinstance(X, np.ndarray)
-            XF, xt = fortran_view(X)
-            eta = dgemv(
-                1.0,
-                XF,
-                y_weighted,
-                trans=1 - xt,
-                beta=1.0,
-                y=prior_cov_coef,
-                overwrite_y=True,
+            eta = compute_eta_dense(
+                prior_decay, np.asarray(prior), self.coef_, 1.0, X, y_weighted
             )
             # Cache the Cholesky factor for reuse in shape_/sample
             cho = cho_factor_f(V_n)
@@ -2961,29 +2944,20 @@ scipy.sparse.csc_array
         # For a_n: sum of effective weights
         a_n = prior_decay * self.a_ + 0.5 * effective_weights.sum()
 
-        # For b_n: weighted residual sum of squares
-        # Use matvec + dot to compute quadratic forms efficiently
-        weighted_y_squared = y.T @ (y * effective_weights)
-        # prior_quad already computed in both sparse and dense eta blocks above.
-        posterior_quad = m_n.dot(eta)
-        residual_ss = weighted_y_squared + prior_quad - posterior_quad
-        quadratic_scale = weighted_y_squared + abs(prior_quad) + abs(posterior_quad)
-        if residual_ss <= np.sqrt(np.finfo(np.float64).eps) * quadratic_scale:
-            # The difference of large quadratic forms can lose even its sign.
-            # Evaluate the same objective as a sum of nonnegative terms only
-            # when cancellation makes the cheaper expression unreliable.
-            residual = y - X @ m_n
-            mean_shift = m_n - self.coef_
-            if self.sparse:
-                prior_shift = prior @ (prior_decay * mean_shift)
-            else:
-                # Dense precision matrices keep only the upper triangle current.
-                prior_shift = dsymv(prior_decay, prior, mean_shift)
-            residual_ss = (
-                residual.dot(effective_weights * residual)
-                + mean_shift.dot(prior_shift)
-                + reinjection * m_n.dot(m_n)
-            )
+        # Subtracting large quadratic forms can corrupt the rate even when
+        # the difference looks positive. Evaluate the residuals directly.
+        residual = y - X @ m_n
+        mean_shift = m_n - self.coef_
+        if self.sparse:
+            prior_shift = prior @ (prior_decay * mean_shift)
+        else:
+            # Dense precision matrices keep only the upper triangle current.
+            prior_shift = dsymv(prior_decay, prior, mean_shift)
+        residual_ss = (
+            residual.dot(effective_weights * residual)
+            + mean_shift.dot(prior_shift)
+            + reinjection * m_n.dot(m_n)
+        )
         b_n = prior_decay * self.b_ + 0.5 * residual_ss
 
         # Posteriors become priors for the next batch

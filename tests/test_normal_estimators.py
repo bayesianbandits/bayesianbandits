@@ -1704,6 +1704,26 @@ def test_normal_inverse_gamma_stable_rate_keeps_weights_and_forgetting(
 
 
 @pytest.mark.parametrize("sparse", [True, False])
+def test_normal_inverse_gamma_rate_with_collinear_features(sparse: bool) -> None:
+    """Centering the response at the prior prediction must preserve the rate."""
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=200)
+    X = np.c_[z, z + 1e-5 * rng.normal(size=200)]
+    mu = np.array([1e6, -1e6])
+    y = X @ mu + 0.01 * rng.normal(size=200)
+    X_fit = sp.csc_array(X) if sparse else X
+
+    reg = NormalInverseGammaRegressor(mu=mu, lam=1e-6, a=1.0, b=1e-4, sparse=sparse)
+    centered = NormalInverseGammaRegressor(
+        mu=0.0, lam=1e-6, a=1.0, b=1e-4, sparse=sparse
+    )
+    centered.fit(X_fit, y - X @ mu)
+    reg.fit(X_fit, y)
+
+    assert reg.b_ == pytest.approx(centered.b_, rel=1e-4)
+
+
+@pytest.mark.parametrize("sparse", [True, False])
 def test_normal_inverse_gamma_preserves_a_small_positive_rate(sparse: bool) -> None:
     X = np.ones((2, 1))
     X_fit = sp.csc_array(X) if sparse else X
