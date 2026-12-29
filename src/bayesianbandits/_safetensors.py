@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
+import tempfile
 from typing import Any, Dict, Union
 
 import numpy as np
@@ -63,7 +65,16 @@ def save_state(state: Dict[str, Any], path: Union[str, os.PathLike[str]]) -> Non
     tensors: Dict[str, np.ndarray[Any, Any]] = {}
     encoded = json.dumps(_encode(state, "", tensors))
     metadata = {"format": _FORMAT, "version": _VERSION, "state": encoded}
-    safetensors.numpy.save_file(tensors, os.fspath(path), metadata=metadata)
+    path = os.path.realpath(path)
+    # a failed write must not cost the old file
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as folder:
+        new = os.path.join(folder, "new")
+        safetensors.numpy.save_file(tensors, new, metadata=metadata)
+        # safetensors 0.8 makes the file private to its owner
+        plain = path if os.path.exists(path) else os.path.join(folder, "plain")
+        open(plain, "ab").close()
+        shutil.copymode(plain, new)
+        os.replace(new, path)
 
 
 def load_state(path: Union[str, os.PathLike[str]]) -> Dict[str, Any]:
