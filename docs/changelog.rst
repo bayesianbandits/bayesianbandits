@@ -11,6 +11,12 @@ Unreleased
   safetensors file and read it back, with the new ``safetensors`` extra.
   See :doc:`/howto/production` (#333)
 
+**Bug fixes**
+
+- ``NormalInverseGammaRegressor`` computes the posterior rate from residuals
+  to avoid loss of precision with large prior means or nearly collinear
+  features (#332)
+
 1.6.0 (2026-12-20)
 ------------------
 
