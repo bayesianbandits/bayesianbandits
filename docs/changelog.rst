@@ -16,6 +16,10 @@ Unreleased
 - ``NormalInverseGammaRegressor`` computes the posterior rate from residuals
   to avoid loss of precision with large prior means or nearly collinear
   features (#332)
+- ``LipschitzContextualAgent.pull_with_probabilities`` featurizes the batch
+  once. Under ``ThompsonSampling`` a large batch was featurized again in
+  pieces, which gave wrong probabilities for an ``arm_featurizer`` whose
+  output for one context depends on the others
 
 1.6.0 (2026-12-20)
 ------------------

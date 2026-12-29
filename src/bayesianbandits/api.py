@@ -1632,11 +1632,16 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
         return self.batch_reward_function not in (None, batch_identity)
 
     def _sample_rewards(
-        self, X: Sized, size: int, consumes: Optional[DrawKind] = None
+        self,
+        X: Sized,
+        size: int,
+        consumes: Optional[DrawKind] = None,
+        X_enriched: Any = None,
     ) -> NDArray[np.float64]:
         """Draw ``size`` reward samples per arm and context.
 
-        Featurizes once for all arms, samples the shared learner by the
+        Featurizes once for all arms (unless given ``X_enriched``, the
+        featurized ``X``), samples the shared learner by the
         cheapest method at least as strong as ``consumes`` (the policy's
         by default), and applies the reward functions. Returns the
         ``(n_arms, n_contexts, size)`` tensor handed to the policy.
@@ -1645,7 +1650,8 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
         action_tokens = [arm.action_token for arm in self.arms]
 
         # 2. Enrich context with arm features (VECTORIZED - 1 call for N arms)
-        X_enriched = self.arm_featurizer.transform(X, action_tokens=action_tokens)
+        if X_enriched is None:
+            X_enriched = self.arm_featurizer.transform(X, action_tokens=action_tokens)
         # Shape: (n_contexts * n_arms, n_features_enriched)
 
         # 3. Get samples from learner (SINGLE MODEL CALL), by the
@@ -1841,16 +1847,28 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
         the learners' generators past where ``pull`` leaves them.
         """
         _validate_top_k(top_k)
-        samples = self._sample_rewards(X, self.policy.samples_needed)
+        X_enriched = self.arm_featurizer.transform(
+            X, action_tokens=[arm.action_token for arm in self.arms]
+        )
+        samples = self._sample_rewards(
+            X, self.policy.samples_needed, X_enriched=X_enriched
+        )
+        # row of each (arm, context) in X_enriched
+        rows = np.arange(len(self.arms) * len(X)).reshape(len(self.arms), len(X))
         X_rows: Any = None
 
         def draw(contexts: slice, size: int) -> NDArray[np.float64]:
             # only policies that draw again need the row-sliceable copy
             nonlocal X_rows
             if X_rows is None:
-                X_rows = _row_sliceable(X)
-            X_c = _take_rows(X_rows, contexts)
-            return self._sample_rewards(X_c, size, DrawKind.CONTEXT_JOINT)
+                X_rows = _row_sliceable(X_enriched)
+            # a featurizer may read the whole batch: slice its output
+            return self._sample_rewards(
+                _take_rows(X, contexts),
+                size,
+                DrawKind.CONTEXT_JOINT,
+                _take_rows(X_rows, rows[:, contexts].ravel()),
+            )
 
         chosen, probs = self.policy.select_with_drawn_probabilities(
             samples,
