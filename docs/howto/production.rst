@@ -83,12 +83,26 @@ Build the agent in code as before and load the state into it:
    agent.pull()
    agent.update(np.array([1.0]))
 
-   state = agent.state_dict()  # store with any codec for plain data
+   state = agent.state_dict()
    loaded = make_agent()
    loaded.load_state_dict(state)
 
    # The loaded agent continues the original's random stream
    assert loaded.pull() == agent.pull()
+
+The state can be stored with any codec for plain data. ``save_state``
+writes it to a `safetensors <https://github.com/huggingface/safetensors>`_
+file, with ``pip install bayesianbandits[safetensors]``:
+
+.. code-block:: python
+
+   from bayesianbandits import load_state, save_state
+
+   save_state(agent.state_dict(), "agent.safetensors")
+   loaded.load_state_dict(load_state("agent.safetensors"))
+
+The arrays are stored uncompressed, so the file is quick to write and
+read but larger than a compressed pickle.
 
 A learner's state describes its posterior, not the class: a ``family``
 (``gaussian``, ``dirichlet`` or ``gamma``) and blocks such as ``prior``

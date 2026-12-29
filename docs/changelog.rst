@@ -4,6 +4,13 @@ Changelog
 Unreleased
 ----------
 
+**New features**
+
+- :func:`~bayesianbandits.save_state` and
+  :func:`~bayesianbandits.load_state` write a ``state_dict`` to a
+  safetensors file and read it back, with the new ``safetensors`` extra.
+  See :doc:`/howto/production` (#333)
+
 **Bug fixes**
 
 - ``NormalInverseGammaRegressor`` computes the posterior rate from residuals

@@ -1,6 +1,7 @@
 """state_dict / load_state_dict: plain-data state for learners and agents."""
 
 import json
+import sys
 from typing import Any, Callable
 
 import numpy as np
@@ -27,6 +28,8 @@ from bayesianbandits import (
     NormalRegressor,
     StabilizedForgetting,
     ThompsonSampling,
+    load_state,
+    save_state,
 )
 from bayesianbandits._estimators import _GAUSSIAN_VERSIONS
 from bayesianbandits._sparse_bayesian_linear_regression import SparseSolver
@@ -963,3 +966,75 @@ def test_agent_loads_a_custom_learner_through_its_own_methods():
     restored.load_state_dict(original.state_dict())
     learner: Any = restored.arm("b").learner
     assert learner.state_dict() == {"total": 4.0, "count": 2}
+
+
+# ---- files ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("factory, kind", DENSE + SPARSE)
+def test_file_round_trip(factory, kind, tmp_path):
+    est = factory()
+    est.partial_fit(*_batch(kind, _is_sparse(est), seed=0))
+    save_state(est.state_dict(), tmp_path / "state.safetensors")
+    state = load_state(tmp_path / "state.safetensors")
+    _assert_same_state(state, est.state_dict())
+
+    restored = factory()
+    restored.load_state_dict(state)
+    X, _ = _batch(kind, _is_sparse(est), seed=4)
+    _compare(est, restored, X, exact=True)
+
+
+@pytest.mark.parametrize("make", AGENTS)
+def test_agent_file_round_trip_continues_the_original(make, tmp_path):
+    original = make()
+    _play(original, 5, np.random.default_rng(0))
+    save_state(original.state_dict(), tmp_path / "agent.safetensors")
+    restored = make(seed=99)
+    restored.load_state_dict(load_state(tmp_path / "agent.safetensors"))
+    assert _play(restored, 5, np.random.default_rng(1)) == _play(
+        original, 5, np.random.default_rng(1)
+    )
+
+
+@pytest.mark.parametrize(
+    "tokens", [(0, None, True), (1.5, "é"), tuple(np.arange(2)), tuple(np.ones(1))]
+)
+def test_file_keeps_tokens(tokens, tmp_path):
+    save_state(_contextual(tokens).state_dict(), tmp_path / "agent.safetensors")
+    state = load_state(tmp_path / "agent.safetensors")
+    assert [token for token, _ in state["arms"]] == list(tokens)
+    _contextual(tokens).load_state_dict(state)
+
+
+def test_save_state_rejects_what_a_file_would_change(tmp_path):
+    path = tmp_path / "state.safetensors"
+    with pytest.raises(TypeError, match=r"arms\.0\.0 is a tuple"):
+        save_state(_contextual(tokens=(("a", 1),)).state_dict(), path)
+    with pytest.raises(TypeError, match="state is a ContextualAgent"):
+        save_state(_contextual(), path)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="counts has keys that are not strings"):
+        save_state({"counts": {1: 2}}, path)
+    with pytest.raises(ValueError, match="mean is nan"):
+        save_state({"mean": float("nan")}, path)
+    assert not path.exists()
+
+
+def test_load_state_rejects_other_files(tmp_path):
+    from safetensors.numpy import save_file
+
+    path = tmp_path / "other.safetensors"
+    save_file({"x": np.zeros(2)}, path)
+    with pytest.raises(ValueError, match="not written by save_state"):
+        load_state(path)
+    save_file({}, path, metadata={"format": "bayesianbandits.state", "version": "2"})
+    with pytest.raises(ValueError, match="is version '2'"):
+        load_state(path)
+
+
+def test_state_files_without_safetensors(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "safetensors.numpy", None)
+    with pytest.raises(ImportError, match=r"bayesianbandits\[safetensors\]"):
+        save_state({}, tmp_path / "state.safetensors")
+    with pytest.raises(ImportError, match=r"bayesianbandits\[safetensors\]"):
+        load_state(tmp_path / "state.safetensors")
