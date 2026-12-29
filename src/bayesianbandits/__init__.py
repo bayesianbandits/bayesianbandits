@@ -138,6 +138,17 @@ total is what dropping the object would free.
     memory_usage
     MemoryUsage
 
+State Files
+===========
+``state_dict`` on any agent, estimator or pipeline returns what it has
+learned as plain data. These write that to a safetensors file and read
+it back, with ``pip install bayesianbandits[safetensors]``.
+
+.. autosummary::
+
+    save_state
+    load_state
+
 """
 
 from ._arm import Arm
@@ -164,6 +175,7 @@ from ._forgetting import (
 )
 from ._gaussian import LaplaceApproximator, RVGAApproximator
 from ._memory import MemoryUsage, memory_usage
+from ._safetensors import load_state, save_state
 from .api import (
     Agent,
     ContextualAgent,
@@ -195,6 +207,8 @@ __all__ = [
     "RVGAApproximator",
     "MemoryUsage",
     "memory_usage",
+    "save_state",
+    "load_state",
     "Agent",
     "ContextualAgent",
     "LipschitzContextualAgent",
