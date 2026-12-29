@@ -1020,6 +1020,41 @@ def test_save_state_rejects_what_a_file_would_change(tmp_path):
     assert not path.exists()
 
 
+def test_failed_save_keeps_the_old_file(monkeypatch, tmp_path):
+    path = tmp_path / "state.safetensors"
+    save_state({"x": np.ones(2)}, path)
+
+    def full_disk(tensors, filename, metadata):
+        with open(filename, "wb") as file:
+            file.write(b"part")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("safetensors.numpy.save_file", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        save_state({"x": np.zeros(2)}, path)
+    assert load_state(path)["x"].tolist() == [1.0, 1.0]
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_saved_file_has_the_mode_of_a_plain_write(tmp_path):
+    path, plain = tmp_path / "state.safetensors", tmp_path / "plain"
+    plain.touch()
+    save_state({}, path)
+    assert path.stat().st_mode == plain.stat().st_mode
+    for file in (path, plain):
+        file.chmod(0o604)
+    save_state({}, path)
+    assert path.stat().st_mode == plain.stat().st_mode
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
+def test_save_state_follows_a_symlink(tmp_path):
+    path, link = tmp_path / "state.safetensors", tmp_path / "latest"
+    link.symlink_to(path)
+    save_state({"x": 1}, link)
+    assert link.is_symlink() and load_state(path) == {"x": 1}
+
+
 def test_load_state_rejects_other_files(tmp_path):
     from safetensors.numpy import save_file
 
