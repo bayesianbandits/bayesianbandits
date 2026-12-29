@@ -1007,6 +1007,15 @@ def test_file_keeps_tokens(tokens, tmp_path):
     _contextual(tokens).load_state_dict(state)
 
 
+def test_file_keeps_arrays_in_any_memory_order(tmp_path):
+    a = np.arange(6.0).reshape(2, 3)
+    arrays = [a, np.asfortranarray(a), a.T, a[:, ::2], a[::-1], np.array(1.0)]
+    save_state({"arrays": arrays}, tmp_path / "state.safetensors")
+    loaded = load_state(tmp_path / "state.safetensors")["arrays"]
+    for array, restored in zip(arrays, loaded):
+        np.testing.assert_array_equal(restored, array, strict=True)
+
+
 def test_save_state_rejects_what_a_file_would_change(tmp_path):
     path = tmp_path / "state.safetensors"
     with pytest.raises(TypeError, match=r"arms\.0\.0 is a tuple"):

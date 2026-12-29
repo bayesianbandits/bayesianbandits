@@ -132,7 +132,8 @@ def _encode(value: Any, name: str, tensors: Dict[str, np.ndarray[Any, Any]]) -> 
     """``value`` as JSON data, with its arrays moved into ``tensors``
     under their path in the state."""
     if isinstance(value, np.ndarray):
-        tensors[name] = value
+        # safetensors 0.8.0 writes the buffer as is, whatever its strides
+        tensors[name] = np.asarray(value, order="C")
         return {_TENSOR: name}
     prefix = f"{name}." if name else ""
     if isinstance(value, dict):
