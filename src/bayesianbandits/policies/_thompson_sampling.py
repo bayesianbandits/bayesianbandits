@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 
 from .._arm import Arm, ContextType, TokenType
 from .._draw_kind import DrawKind
-from ._base import ContextDraws, PolicyDefaultUpdate, _top_k_indices
+from ._base import ContextDraws, PolicyDefaultUpdate, _best_arm, _top_k_indices
 
 # Cap on one chunk of propensity draws, (n_arms, n_contexts, chunk), in
 # float64 elements: ~32 MB
@@ -192,7 +192,7 @@ class ThompsonSampling(PolicyDefaultUpdate[ContextType, TokenType]):
         values = samples[..., 0]  # Shape: (n_arms, n_contexts)
 
         if top_k is None:
-            best_indices = values.argmax(axis=0)
+            best_indices = _best_arm(values)
             return [arms[idx] for idx in best_indices]
         return [[arms[i] for i in row] for row in _top_k_indices(values, top_k)]
 
@@ -298,7 +298,7 @@ class ThompsonSampling(PolicyDefaultUpdate[ContextType, TokenType]):
         def ranked(values: NDArray[np.float64]) -> NDArray[np.intp]:
             """``(columns, n_slots)`` arms per column, as ``select`` ranks."""
             if top_k is None:
-                return values.argmax(axis=0)[:, None]
+                return _best_arm(values)[:, None]
             if n_slots < np.log2(n_arms) - 1:
                 return _top_k_by_argmax(values, n_slots)
             return _top_k_indices(values, n_slots)

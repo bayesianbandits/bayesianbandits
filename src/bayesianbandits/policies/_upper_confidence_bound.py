@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 
 from .._arm import Arm, ContextType, TokenType
 from .._draw_kind import DrawKind
-from ._base import PolicyDefaultUpdate, _top_k_indices
+from ._base import PolicyDefaultUpdate, _best_arm, _top_k_indices
 
 
 def _quantile(samples: NDArray[np.float64], q: float) -> NDArray[np.float64]:
@@ -213,7 +213,7 @@ class UpperConfidenceBound(PolicyDefaultUpdate[ContextType, TokenType]):
         ucb_values = _quantile(samples, self.alpha)
         n_contexts = samples.shape[1]
         if top_k is None:
-            choices = ucb_values.argmax(axis=0)
+            choices = _best_arm(ucb_values)
             probs = np.zeros((n_contexts, len(arms)))
             probs[np.arange(n_contexts), choices] = 1.0
             return list(map(arms.__getitem__, choices.tolist())), probs
