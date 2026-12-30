@@ -15,7 +15,8 @@ const propensityCells = 1 << 16
 type ThompsonSampling struct{ propensitySamples int }
 
 // NewThompsonSampling makes the policy. propensitySamples (Python's default is
-// 10,000) is how many extra draws SelectWithProbabilities counts over.
+// 10,000) is how many extra draws SelectWithProbabilities counts over. Fewer are
+// faster and give rougher probabilities: 1,000 are within about 0.03.
 func NewThompsonSampling(propensitySamples int) (*ThompsonSampling, error) {
 	if propensitySamples < 1 {
 		return nil, fmt.Errorf("bayesianbandits: propensitySamples must be positive, got %d", propensitySamples)
@@ -48,6 +49,9 @@ func rankDraw(samples [][]float64, draw, k int) []int {
 func (p *ThompsonSampling) SelectWithProbabilities(samples [][]float64, topK int, _ *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkCount(p.propensitySamples); err != nil {
 		return nil, nil, err
 	}
 	if draw == nil {

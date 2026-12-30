@@ -39,9 +39,10 @@ type agentCase struct {
 
 func agentCases(t testing.TB) []agentCase { return readCases[agentCase](t, "agents") }
 
-func (c agentCase) topK() int {
+// k is the case's top_k as the agents pass it on.
+func (c agentCase) k() int {
 	if c.TopK == nil {
-		return 0
+		return oneArm
 	}
 	return *c.TopK
 }
@@ -98,62 +99,91 @@ func (c agentCase) reward(t testing.TB) Reward[any] {
 	return nil
 }
 
-// loaded is any of the agents with a case's rows put in.
+// loaded is any of the agents with a case's rows and reward put in.
 type loaded struct {
-	tokens []any
-	pull   func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error)
-	both   func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error)
-	// replay is what those two call, with the learners' chance to be given
-	replay func(reward Reward[any], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]any, [][]float64, error)
+	*chooser[any]
+	at func() ([]*Posterior, error)
+
+	// the public methods, on the agent with its own random numbers
+	pull     func(*rand.Rand) (any, error)
+	topK     func(*rand.Rand, int) ([]any, error)
+	both     func(*rand.Rand) (any, []float64, error)
+	topKBoth func(*rand.Rand, int) ([]any, [][]float64, error)
 }
 
-func (c agentCase) load(policy Policy) (loaded, error) {
+func (c agentCase) load(t testing.TB, policy Policy) (loaded, error) {
 	path, rows := modelPath(c.File), makeRows(c.Rows, c.Features, true)
-	inner := func(arms *chooser[any], at func() ([]*Posterior, error)) func(Reward[any], int, *rand.Rand, variates, bool) ([]any, [][]float64, error) {
-		return func(reward Reward[any], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]any, [][]float64, error) {
-			posteriors, err := at()
-			if err != nil {
-				return nil, nil, err
-			}
-			return arms.pull(posteriors, reward, topK, rng, chance, probabilities)
-		}
-	}
 	switch c.Agent {
 	case "Agent":
 		a, err := LoadAgent[any](path, policy)
 		if err != nil {
 			return loaded{}, err
 		}
-		return loaded{a.Tokens(), a.Pull, a.PullWithProbabilities,
-			inner(&a.arms.chooser, func() ([]*Posterior, error) { return a.posteriors, nil })}, nil
+		a = a.WithReward(c.reward(t))
+		return loaded{&a.arms.chooser, func() ([]*Posterior, error) { return a.posteriors, nil },
+			func(r *rand.Rand) (any, error) { return a.WithRand(r).Pull() },
+			func(r *rand.Rand, k int) ([]any, error) { return a.WithRand(r).PullTopK(k) },
+			func(r *rand.Rand) (any, []float64, error) { return a.WithRand(r).PullWithProbabilities() },
+			func(r *rand.Rand, k int) ([]any, [][]float64, error) {
+				return a.WithRand(r).PullTopKWithProbabilities(k)
+			},
+		}, nil
 	case "ContextualAgent":
 		a, err := LoadContextualAgent[any](path, policy)
 		if err != nil {
 			return loaded{}, err
 		}
-		return loaded{a.Tokens(),
-			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error) {
-				return a.Pull(rows[0], reward, topK, rng)
+		a = a.WithReward(c.reward(t))
+		return loaded{&a.chooser, func() ([]*Posterior, error) { return a.at(rows[0]) },
+			func(r *rand.Rand) (any, error) { return a.WithRand(r).Pull(rows[0]) },
+			func(r *rand.Rand, k int) ([]any, error) { return a.WithRand(r).PullTopK(rows[0], k) },
+			func(r *rand.Rand) (any, []float64, error) { return a.WithRand(r).PullWithProbabilities(rows[0]) },
+			func(r *rand.Rand, k int) ([]any, [][]float64, error) {
+				return a.WithRand(r).PullTopKWithProbabilities(rows[0], k)
 			},
-			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error) {
-				return a.PullWithProbabilities(rows[0], reward, topK, rng)
-			},
-			inner(&a.chooser, func() ([]*Posterior, error) { return a.at(rows[0]) })}, nil
+		}, nil
 	case "LipschitzContextualAgent":
 		a, err := LoadLipschitzContextualAgent[any](path, policy)
 		if err != nil {
 			return loaded{}, err
 		}
-		return loaded{a.Tokens(),
-			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error) {
-				return a.Pull(rows, reward, topK, rng)
+		a = a.WithReward(c.reward(t))
+		return loaded{&a.chooser, func() ([]*Posterior, error) { return a.at(rows) },
+			func(r *rand.Rand) (any, error) { return a.WithRand(r).Pull(rows) },
+			func(r *rand.Rand, k int) ([]any, error) { return a.WithRand(r).PullTopK(rows, k) },
+			func(r *rand.Rand) (any, []float64, error) { return a.WithRand(r).PullWithProbabilities(rows) },
+			func(r *rand.Rand, k int) ([]any, [][]float64, error) {
+				return a.WithRand(r).PullTopKWithProbabilities(rows, k)
 			},
-			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error) {
-				return a.PullWithProbabilities(rows, reward, topK, rng)
-			},
-			inner(&a.chooser, func() ([]*Posterior, error) { return a.at(rows) })}, nil
+		}, nil
 	}
 	return loaded{}, fmt.Errorf("no agent called %s", c.Agent)
+}
+
+// replay is what the public methods come down to, with the learners' chance to
+// be given.
+func (l loaded) replay(k int, chance variates, probabilities bool) ([]any, [][]float64, error) {
+	posteriors, err := l.at()
+	if err != nil {
+		return nil, nil, err
+	}
+	return l.choose(posteriors, k, chance, probabilities)
+}
+
+// call is the public method for what is asked, with its answer as replay's.
+func (l loaded) call(rng *rand.Rand, k int, probabilities bool) (arms []any, table [][]float64, err error) {
+	switch {
+	case k != oneArm && probabilities:
+		return l.topKBoth(rng, k)
+	case k != oneArm:
+		arms, err = l.topK(rng, k)
+		return arms, nil, err
+	case probabilities:
+		arm, row, err := l.both(rng)
+		return []any{arm}, [][]float64{row}, err
+	}
+	arm, err := l.pull(rng)
+	return []any{arm}, nil, err
 }
 
 // replayed makes a policy take its choices from a case.
@@ -216,7 +246,7 @@ func TestAgentCases(t *testing.T) {
 			if c.Policy != nil {
 				policy = replayed{build(t, *c.Policy, c.Parameters), left}
 			}
-			agent, err := c.load(policy)
+			agent, err := c.load(t, policy)
 			if c.Expect.Refused {
 				if err == nil {
 					t.Fatal("loaded an agent this language cannot draw from")
@@ -231,7 +261,7 @@ func TestAgentCases(t *testing.T) {
 			}
 			if c.Policy == nil {
 				chance := &eachArm{known: known{t: t, c: drawCase{Decisions: c.Decisions}}}
-				if _, _, err := agent.replay(c.reward(t), 0, nil, chance, false); err != nil {
+				if _, _, err := agent.replay(oneArm, chance, false); err != nil {
 					t.Fatal(err)
 				}
 				compareRewards(t, c, seen.rewards)
@@ -247,7 +277,7 @@ func TestAgentCases(t *testing.T) {
 				t.Fatal(err)
 			}
 			left.left = c.Decisions
-			picks, got, err := agent.replay(c.reward(t), c.topK(), nil, left, true)
+			picks, got, err := agent.replay(c.k(), left, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -288,35 +318,35 @@ func compareRewards(t *testing.T, c agentCase, rewards [][]float64) {
 	}
 }
 
-// TestPullsUseTheGivenRandomness holds Pull and PullWithProbabilities to what
-// the cases check.
+// TestPullsUseTheGivenRandomness holds the public methods to what the cases
+// check.
 func TestPullsUseTheGivenRandomness(t *testing.T) {
 	for _, c := range agentCases(t) {
 		if c.Policy == nil || c.Expect.Refused {
 			continue
 		}
-		agent, err := c.load(build(t, *c.Policy, c.Parameters))
+		agent, err := c.load(t, build(t, *c.Policy, c.Parameters))
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, k := range []int{0, oneArm} {
+			_, err := agent.topK(nil, k)
+			if _, _, both := agent.topKBoth(nil, k); err == nil || both == nil {
+				t.Errorf("%s: no error for a slate of %d", c.ID, k)
+			}
+		}
 		seeded := func() *rand.Rand { return rand.New(rand.NewPCG(3, 4)) }
 		for _, probabilities := range []bool{false, true} {
-			rng := seeded()
-			want, table, err := agent.replay(c.reward(t), c.topK(), rng, random{rng}, probabilities)
+			agent.rng = seeded()
+			want, table, err := agent.replay(c.k(), random{agent.rng}, probabilities)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []any
-			var gotTable [][]float64
-			if rng = seeded(); probabilities {
-				got, gotTable, err = agent.both(c.reward(t), c.topK(), rng)
-			} else {
-				got, err = agent.pull(c.reward(t), c.topK(), rng)
-			}
+			got, gotTable, err := agent.call(seeded(), c.k(), probabilities)
 			if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotTable, table) {
 				t.Errorf("%s: %v %v, want %v %v, error %v", c.ID, got, gotTable, want, table, err)
 			}
-			if slots := max(1, min(c.topK(), len(c.Tokens))); len(got) != slots {
+			if slots := max(1, min(c.k(), len(c.Tokens))); len(got) != slots {
 				t.Errorf("%s: picked %v for %d slots", c.ID, got, slots)
 			}
 		}
@@ -343,18 +373,18 @@ func TestPicksFollowThePosterior(t *testing.T) {
 	}
 	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
 		c := findAgent(t, id)
-		agent, err := c.load(policy)
+		agent, err := c.load(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rng := rand.New(rand.NewPCG(5, 6))
-		_, table, err := agent.both(c.reward(t), 2, rng)
+		_, table, err := agent.topKBoth(rng, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		counts := newTable(2, len(c.Tokens))
 		for range pulls {
-			picks, err := agent.pull(c.reward(t), 2, rng)
+			picks, err := agent.topK(rng, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,10 +402,12 @@ func TestPicksFollowThePosterior(t *testing.T) {
 	}
 }
 
-// keeping is a policy that still reads its draws after asking for more.
+// keeping is a policy that still reads its draws after asking for more, and that
+// needs random numbers.
 type keeping struct{ *ThompsonSampling }
 
-func (keeping) SelectWithProbabilities(samples [][]float64, _ int, _ *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
+func (keeping) SelectWithProbabilities(samples [][]float64, _ int, rng *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
+	rng.Float64()
 	before := fmt.Sprint(samples)
 	more, err := draw(1)
 	if err != nil {
@@ -384,15 +416,15 @@ func (keeping) SelectWithProbabilities(samples [][]float64, _ int, _ *rand.Rand,
 	if fmt.Sprint(samples) != before || fmt.Sprint(more) == before {
 		return nil, nil, errors.New("the draws to decide from changed")
 	}
-	return []int{0}, nil, nil
+	return []int{0}, [][]float64{{1}}, nil
 }
 
 func TestPolicyKeepsItsDraws(t *testing.T) {
-	agent, err := findAgent(t, "agents-lipschitz-nig-law").load(keeping{&ThompsonSampling{1}})
+	agent, err := findAgent(t, "agents-lipschitz-nig-law").load(t, keeping{&ThompsonSampling{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := agent.both(nil, 0, rand.New(rand.NewPCG(1, 1))); err != nil {
+	if _, _, err := agent.both(nil); err != nil {
 		t.Error(err)
 	}
 }
@@ -403,7 +435,7 @@ func between(learner *Learner, arms int, policy Policy) *LipschitzContextualAgen
 	for i := range tokens {
 		tokens[i] = i
 	}
-	return &LipschitzContextualAgent[int]{chooser[int]{tokens, policy}, learner}
+	return &LipschitzContextualAgent[int]{chooser[int]{tokens: tokens, policy: policy}, learner}
 }
 
 // TestTwinArms has arms that rounding must not decide between, since the first
@@ -441,24 +473,23 @@ func TestTwinArms(t *testing.T) {
 		"apart by a small part": {few, []Row{dense(1e9, 1, 0), dense(1e9, 0, 1)}, 0.5},
 		"nearly the same":       {few, []Row{x, dense(1, 1, 3.000000001, 0)}, 0.5},
 	} {
-		rng := rand.New(rand.NewPCG(1, 2))
 		last := len(c.rows) - 1
-		agent := between(c.learner, len(c.rows), &ThompsonSampling{draws})
-		_, table, err := agent.PullWithProbabilities(c.rows, nil, 0, rng)
+		agent := between(c.learner, len(c.rows), &ThompsonSampling{draws}).WithRand(rand.New(rand.NewPCG(1, 2)))
+		_, probabilities, err := agent.PullWithProbabilities(c.rows)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wins := 0.0
 		for range draws {
-			picks, err := agent.Pull(c.rows, nil, 0, rng)
+			pick, err := agent.Pull(c.rows)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if picks[0] == last {
+			if pick == last {
 				wins++
 			}
 		}
-		for _, got := range []float64{table[0][last], wins / draws} {
+		for _, got := range []float64{probabilities[last], wins / draws} {
 			if math.Abs(got-c.last) > 0.1*c.last {
 				t.Errorf("%s: the last arm has %v, want %v", name, got, c.last)
 			}
@@ -480,10 +511,9 @@ func TestMixedOutputs(t *testing.T) {
 		posteriors = append(posteriors, p)
 	}
 	const draws = 50
-	c := &chooser[string]{[]string{"a", "b", "c"}, &ThompsonSampling{draws}}
-	rng := rand.New(rand.NewPCG(1, 2))
+	c := &chooser[string]{tokens: []string{"a", "b", "c"}, policy: &ThompsonSampling{draws}}
 	again := random{rand.New(rand.NewPCG(1, 2))}
-	_, _, err := c.pull(posteriors, func(_ []string, samples [][]float64) [][]float64 {
+	c.reward = func(_ []string, samples [][]float64) [][]float64 {
 		size := len(samples[0])
 		for i, p := range posteriors {
 			want := newTable(1, size*p.outputs)
@@ -501,20 +531,20 @@ func TestMixedOutputs(t *testing.T) {
 		}
 		samples[1] = samples[1][:size]
 		return samples
-	}, 0, rng, random{rng}, true)
-	if err != nil {
+	}
+	if _, _, err := c.choose(posteriors, oneArm, from(rand.New(rand.NewPCG(1, 2))), true); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAgentIsShared(t *testing.T) {
 	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
-		agent, err := findAgent(t, id).load(&ThompsonSampling{300})
+		agent, err := findAgent(t, id).load(t, &ThompsonSampling{300})
 		if err != nil {
 			t.Fatal(err)
 		}
 		pull := func(seed uint64) string {
-			picks, table, err := agent.both(nil, 2, rand.New(rand.NewPCG(seed, 0)))
+			picks, table, err := agent.topKBoth(rand.New(rand.NewPCG(seed, 0)), 2)
 			return fmt.Sprint(picks, table, err)
 		}
 		var group sync.WaitGroup
@@ -523,6 +553,9 @@ func TestAgentIsShared(t *testing.T) {
 			go func() {
 				defer group.Done()
 				for i := range uint64(20) {
+					if _, err := agent.pull(nil); err != nil {
+						t.Error(err)
+					}
 					if pull(i) != pull(i) {
 						t.Errorf("%s worker %d: the same seed pulled differently", id, worker)
 					}
@@ -543,7 +576,6 @@ func never(t *testing.T) Reward[int] {
 
 func TestBadPulls(t *testing.T) {
 	policy := &ThompsonSampling{10}
-	rng := rand.New(rand.NewPCG(1, 1))
 	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), policy)
 	if err != nil {
 		t.Fatal(err)
@@ -565,22 +597,37 @@ func TestBadPulls(t *testing.T) {
 		pull func() error
 		says string
 	}{
-		"context too narrow":            {func() error { _, err := contextual.Pull(Row{Values: one}, nil, 0, rng); return err }, "arm 2: "},
-		"row missing":                   {func() error { _, err := shared.Pull(rows[:2], nil, 0, rng); return err }, "2 rows for 3 arms"},
-		"negative slate":                {func() error { _, err := shared.Pull(rows, never(t), -1, rng); return err }, "topK"},
-		"negative slate, probabilities": {func() error { _, _, err := shared.PullWithProbabilities(rows, never(t), -1, rng); return err }, "topK"},
-		"reward missing":                {func() error { _, err := shared.Pull(rows, returns(one, one), 0, rng); return err }, "2 arms, not 3"},
+		"context too narrow": {func() error { _, err := contextual.Pull(Row{Values: one}); return err }, "arm 2: "},
+		"row missing":        {func() error { _, err := shared.Pull(rows[:2]); return err }, "2 rows for 3 arms"},
+		"empty slate":        {func() error { _, err := shared.WithReward(never(t)).PullTopK(rows, 0); return err }, "at least 1"},
+		"negative slate": {func() error {
+			_, _, err := shared.WithReward(never(t)).PullTopKWithProbabilities(rows, oneArm)
+			return err
+		}, "at least 1"},
+		"reward missing": {func() error { _, err := shared.WithReward(returns(one, one)).Pull(rows); return err }, "2 arms, not 3"},
 		"reward too long": {func() error {
-			_, _, err := shared.PullWithProbabilities(rows, returns(one, one, []float64{1, 2}), 0, rng)
+			_, _, err := shared.WithReward(returns(one, one, []float64{1, 2})).PullWithProbabilities(rows)
 			return err
 		}, "arm 2 has 2 rewards for 1 draws"},
-		"no reward for classes": {func() error { _, err := classes.Pull(nil, 0, rng); return err }, "3 rewards for 1 draws"},
+		"no reward for classes": {func() error { _, err := classes.Pull(); return err }, "3 rewards for 1 draws"},
 		"no draws": {func() error {
 			none := *shared
 			none.policy = &UpperConfidenceBound{}
-			_, err := none.Pull(rows, nil, 0, rng)
+			_, err := none.Pull(rows)
 			return err
 		}, "asked for 0 draws"},
+		"policy without a choice": {func() error {
+			none := *shared
+			none.policy = idle{policy}
+			_, err := none.Pull(rows)
+			return err
+		}, "chose 0 arms"},
+		"policy without probabilities": {func() error {
+			none := *shared
+			none.policy = idle{policy}
+			_, _, err := none.PullWithProbabilities(rows)
+			return err
+		}, "chose 1 arms, with probabilities for 0"},
 	} {
 		if err := c.pull(); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
@@ -589,9 +636,68 @@ func TestBadPulls(t *testing.T) {
 	if shared.Learner() == nil || contextual.Learner("b") != contextual.learners[1] || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 || classes.Learner(20) != classes.arms.learners[1] || classes.Learner(99) != nil {
 		t.Error("wrong learner")
 	}
+	if labels := classes.Learner(20).Classes(); labels[0] == "changed" {
+		t.Fatal("the test needs another label")
+	} else if labels[0] = "changed"; classes.Learner(20).Classes()[0] == "changed" {
+		t.Error("the caller changed a learner's classes")
+	}
 	shared.Tokens()[0], contextual.Tokens()[0], classes.Tokens()[0] = 9, 9, 9
 	if shared.Tokens()[0] == 9 || contextual.Tokens()[0] == 9 || classes.Tokens()[0] == 9 {
 		t.Error("the caller changed an agent's tokens")
+	}
+}
+
+// idle is a policy that leaves out what it should return.
+type idle struct{ *ThompsonSampling }
+
+func (idle) Select([][]float64, int, *rand.Rand) ([]int, error) { return nil, nil }
+func (idle) SelectWithProbabilities([][]float64, int, *rand.Rand, DrawFunc) ([]int, [][]float64, error) {
+	return []int{0}, nil, nil
+}
+
+// TestWithLeavesTheAgentAlone also pulls with the numbers that are used when
+// none are given.
+func TestWithLeavesTheAgentAlone(t *testing.T) {
+	rows := []Row{{Values: []float64{1}}, {Values: []float64{1}}}
+	learner := independent(t)
+	agent := between(learner, 2, &ThompsonSampling{10})
+	first := func(_ []int, samples [][]float64) [][]float64 {
+		samples[1][0] = math.Inf(-1)
+		return samples
+	}
+	second := func(_ []int, samples [][]float64) [][]float64 {
+		samples[0][0] = math.Inf(-1)
+		return samples
+	}
+	agent.WithRand(rand.New(rand.NewPCG(1, 2)))
+	changed := agent.WithReward(first).WithRand(rand.New(rand.NewPCG(1, 2)))
+	other := changed.WithReward(second)
+	if a, _ := changed.Pull(rows); a != 0 {
+		t.Errorf("picked %v, which its reward rules out", a)
+	}
+	if a, _ := other.Pull(rows); a != 1 {
+		t.Errorf("picked %v, which the second reward rules out", a)
+	}
+	if agent.reward != nil || agent.rng != nil || other.rng != changed.rng || other.WithRand(nil).reward == nil {
+		t.Error("a setting was put on the wrong agent")
+	}
+	if learner.WithRand(changed.rng); learner.rng != nil {
+		t.Error("changed the learner")
+	}
+	draws := map[float64]bool{}
+	for range 100 {
+		p, err := learner.Posterior(rows[:1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples, err := p.Sample(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		draws[samples[0][0]] = true
+	}
+	if len(draws) != 100 {
+		t.Errorf("%d different draws in 100", len(draws))
 	}
 }
 
@@ -719,40 +825,4 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 	if _, err := LoadAgent[any](modelPath("none"), policy); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: error %v", err)
 	}
-}
-
-func ExampleLipschitzContextualAgent() {
-	policy, err := NewThompsonSampling(1000)
-	if err != nil {
-		panic(err)
-	}
-	// Python's agent has a price for each arm, and learned what customers pay for
-	agent, err := LoadLipschitzContextualAgent[float64]("../../conformance/models/agent-lipschitz-gamma.safetensors", policy)
-	if err != nil {
-		panic(err)
-	}
-	// one row per arm: here the price is the only feature
-	prices := agent.Tokens()
-	rows := make([]Row, len(prices))
-	for i, price := range prices {
-		rows[i] = Row{Values: []float64{price}}
-	}
-	// this customer is never charged more than 2
-	const limit = 2
-	revenue := func(prices []float64, samples [][]float64) [][]float64 {
-		for i, price := range prices {
-			for draw := range samples[i] {
-				if samples[i][draw] *= price; price > limit {
-					samples[i][draw] = math.Inf(-1)
-				}
-			}
-		}
-		return samples
-	}
-	picks, probabilities, err := agent.PullWithProbabilities(rows, revenue, 0, rand.New(rand.NewPCG(1, 2)))
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("charge %v, one of %v picked with probabilities %.2f\n", picks[0], prices, probabilities[0])
-	// Output: charge 1, one of [3 1 2] picked with probabilities [0.00 0.76 0.24]
 }

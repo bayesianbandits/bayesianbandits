@@ -1,11 +1,33 @@
 // Package bayesianbandits chooses arms the way the Python library
 // bayesianbandits does, for services that serve models Python trained.
 //
-// LoadAgent, LoadContextualAgent and LoadLipschitzContextualAgent read an agent
-// that Python wrote with save_state, and pull from it for one context at a time.
+// Python writes its agent with save_state(agent, "agent.safetensors"). A service
+// loads it once:
+//
+//	policy, err := bayesianbandits.NewThompsonSampling(10_000)
+//	...
+//	agent, err := bayesianbandits.LoadLipschitzContextualAgent[string]("agent.safetensors", policy)
+//
+// and pulls for each request, with a row of features for each arm:
+//
+//	arms := agent.Tokens()
+//	rows := make([]bayesianbandits.Row, len(arms))
+//	for i, arm := range arms {
+//		rows[i] = features(user, arm) // as Python makes them
+//	}
+//	arm, probabilities, err := agent.PullWithProbabilities(rows)
+//	...
+//	chance := probabilities[slices.Index(arms, arm)] // to log
+//
+// LoadAgent and LoadContextualAgent are for Python's other two agents. PullTopK
+// chooses a slate, and WithReward has a reward function for one request. Agents,
+// learners and policies never change, so any number of goroutines can share
+// them. To take a new file, load it and replace the pointer to the agent.
+//
 // Underneath, LoadLearner reads a single model, whose Posterior makes draws, and
-// a Policy chooses arms from them. The answers in the repository's conformance
-// folder hold both languages to the same behaviour.
+// a Policy chooses arms from them. The README has a whole server, and the
+// answers in the repository's conformance folder hold both languages to the same
+// behaviour.
 package bayesianbandits
 
 import (
@@ -20,10 +42,13 @@ import (
 // rows can be reused.
 type DrawFunc func(size int) ([][]float64, error)
 
-// A Policy chooses arms from posterior draws. The policies here never change
-// after they are made, so requests can share one; a *rand.Rand cannot be shared.
+// A Policy chooses arms from posterior draws, samples[arm][draw]. Agents call
+// it, so most programs only make one. The policies here never change after they
+// are made, so requests can share one, and take nil for the random numbers of
+// math/rand/v2 itself. A *rand.Rand cannot be shared.
 type Policy interface {
-	// SamplesNeeded is how many draws per arm the policy decides from.
+	// SamplesNeeded is how many draws per arm the policy decides from, and is
+	// given by an agent.
 	SamplesNeeded() int
 
 	// Select chooses one arm when topK is 0, and otherwise a slate of

@@ -27,12 +27,12 @@ func NewEpsilonGreedy(epsilon float64, samples int) (*EpsilonGreedy, error) {
 func (p *EpsilonGreedy) SamplesNeeded() int { return p.samples }
 
 func (p *EpsilonGreedy) Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error) {
-	picks, _, err := p.decide(samples, topK, random{rng}, false)
+	picks, _, err := p.decide(samples, topK, from(rng), false)
 	return picks, err
 }
 
 func (p *EpsilonGreedy) SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, _ DrawFunc) ([]int, [][]float64, error) {
-	return p.decide(samples, topK, random{rng}, true)
+	return p.decide(samples, topK, from(rng), true)
 }
 
 func (p *EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bool) ([]int, [][]float64, error) {

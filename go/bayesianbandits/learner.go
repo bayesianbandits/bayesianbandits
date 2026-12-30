@@ -10,9 +10,10 @@ import (
 	"os"
 )
 
-// A Row is what one arm is scored on: the features Python's learner is given,
-// after any pipeline steps. Values[i] belongs to feature Features[i], and the
-// features not listed are zero. With Features nil, Values holds every feature.
+// A Row is what one arm is scored on: a row of the matrix Python's learner is
+// given, after any pipeline steps. Values[i] is in column Features[i], counted
+// from 0, and columns not listed are zero: for a row of zeros, Features is empty
+// but not nil. With Features nil, Values holds every column. Many arms take less time when their rows list features in one order.
 type Row struct {
 	Features []int
 	Values   []float64
@@ -24,6 +25,15 @@ type Learner struct {
 	model   model
 	classes []any
 	steps   bool // whether Python changes its rows first
+	rng     *rand.Rand
+}
+
+// WithRand is this learner with its own source of random numbers, so that a test
+// can repeat its draws. It and its posteriors are for one goroutine at a time.
+func (l *Learner) WithRand(rng *rand.Rand) *Learner {
+	next := *l
+	next.rng = rng
+	return &next
 }
 
 type model interface {
@@ -38,7 +48,7 @@ type law interface {
 }
 
 // LoadLearner reads a model that Python wrote with save_state(learner, path).
-// It reads only what drawing needs, and refuses a learner whose Python class
+// It reads only the arrays that drawing needs, and refuses a learner whose Python class
 // draws in its own way.
 func LoadLearner(path string) (*Learner, error) {
 	return load(path, newLearner)
@@ -149,7 +159,7 @@ func (l *Learner) Posterior(rows []Row) (*Posterior, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bayesianbandits: %w", err)
 	}
-	return &Posterior{law, len(rows), max(len(l.classes), 1)}, nil
+	return &Posterior{law, len(rows), max(len(l.classes), 1), l.rng}, nil
 }
 
 // A Posterior is the distribution of some rows' expected rewards. It is for one
@@ -158,16 +168,18 @@ type Posterior struct {
 	law     law
 	rows    int
 	outputs int
+	rng     *rand.Rand
 }
 
-// Sample makes size draws of every row, samples[row][draw]. A Dirichlet
+// Sample makes size draws of every row, samples[row][draw]. They are expected
+// rewards, so those of a logit model are chances between 0 and 1. A Dirichlet
 // classifier's draw is a probability for each class, so draw d of a row is
 // samples[row][d*n:(d+1)*n] with n classes.
-func (p *Posterior) Sample(size int, rng *rand.Rand) ([][]float64, error) {
+func (p *Posterior) Sample(size int) ([][]float64, error) {
 	if size < 1 {
 		return nil, fmt.Errorf("bayesianbandits: size must be positive, got %d", size)
 	}
 	out := newTable(p.rows, size*p.outputs)
-	p.law.fill(out, size, random{rng})
+	p.law.fill(out, size, from(p.rng))
 	return out, nil
 }

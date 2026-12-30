@@ -31,6 +31,19 @@ type variates interface {
 
 type random struct{ *rand.Rand }
 
+// from takes its numbers from math/rand/v2's own generator if rng is nil.
+func from(rng *rand.Rand) random {
+	if rng == nil {
+		rng = rand.New(shared{})
+	}
+	return random{rng}
+}
+
+// shared is that generator, which any number of goroutines can use.
+type shared struct{}
+
+func (shared) Uint64() uint64 { return rand.Uint64() }
+
 func (r random) uniform() float64      { return r.Float64() }
 func (r random) integer(below int) int { return r.IntN(below) }
 func (r random) choose(n, k int) []int { return r.Perm(n)[:k] }

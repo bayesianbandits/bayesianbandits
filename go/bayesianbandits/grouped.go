@@ -148,7 +148,7 @@ func newGrouped(prior []float64, groups []json.RawMessage, values []float64) (gr
 func readLabel[T any](text json.RawMessage, label *T) error {
 	// null leaves a T that cannot be nil as it was, and a list cannot be a key
 	if any(*label) != nil && string(text) == "null" || text[0] == '[' || text[0] == '{' {
-		return fmt.Errorf("%s is not a %T", text, *label)
+		return fmt.Errorf("%s is not a %v", text, reflect.TypeFor[T]())
 	}
 	if err := json.Unmarshal(text, label); err != nil {
 		return fmt.Errorf("%s: %w", text, err)

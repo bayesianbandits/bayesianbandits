@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -218,6 +219,36 @@ func TestCutOffFilesAreRefused(t *testing.T) {
 	}
 }
 
+// failing is a file with one byte that the disk cannot read.
+type failing struct {
+	*bytes.Reader
+	bad int64
+}
+
+var errDisk = errors.New("the disk failed")
+
+func (f failing) ReadAt(p []byte, off int64) (int, error) {
+	if off <= f.bad && f.bad < off+int64(len(p)) {
+		return 0, errDisk
+	}
+	return f.Reader.ReadAt(p, off)
+}
+
+func TestDamagedDisksAreReported(t *testing.T) {
+	for _, file := range []string{"nig", "normal-fill", "dirichlet"} {
+		text, err := os.ReadFile(modelPath(file + ".safetensors"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := range text {
+			_, err := read(failing{bytes.NewReader(text), int64(n)}, int64(len(text)), newLearner)
+			if err != nil && !errors.Is(err, errDisk) {
+				t.Fatalf("%s fails at %d: %v", file, n, err)
+			}
+		}
+	}
+}
+
 // FuzzRead looks for a file that crashes the reader, the draws or a pull.
 func FuzzRead(f *testing.F) {
 	files, err := filepath.Glob(modelPath("*.safetensors"))
@@ -238,12 +269,12 @@ func FuzzRead(f *testing.F) {
 		row := Row{[]int{0, 1, 0}, []float64{1, 2, 1}}
 		if learner, err := read(r, size, newLearner); err == nil {
 			for _, rows := range [][]Row{{row}, {row, row, row, row}, {{nil, []float64{1}}}} {
-				p, err := learner.Posterior(rows)
+				p, err := learner.WithRand(rng).Posterior(rows)
 				if err != nil {
 					continue
 				}
 				for _, size := range []int{1, 5} {
-					if _, err := p.Sample(size, rng); err != nil {
+					if _, err := p.Sample(size); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -254,12 +285,12 @@ func FuzzRead(f *testing.F) {
 		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
 			return newAgent[any](file, state, serving, policy)
 		}); err == nil {
-			agent.PullWithProbabilities(nil, 2, rng)
+			agent.WithRand(rng).PullTopKWithProbabilities(2)
 		}
 		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[any], error) {
 			return newContextualAgent[any](file, state, serving, policy)
 		}); err == nil {
-			agent.PullWithProbabilities(row, nil, 2, rng)
+			agent.WithRand(rng).PullTopKWithProbabilities(row, 2)
 		}
 		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[any], error) {
 			return newLipschitzContextualAgent[any](file, state, serving, policy)
@@ -268,7 +299,7 @@ func FuzzRead(f *testing.F) {
 			for i := range rows {
 				rows[i] = row
 			}
-			agent.PullWithProbabilities(rows, nil, 2, rng)
+			agent.WithRand(rng).PullTopKWithProbabilities(rows, 2)
 		}
 	})
 }

@@ -11,21 +11,22 @@ import (
 
 // A Reward turns one decision's posterior draws into rewards, as the reward
 // functions of Python's arms and agents do. samples[i] has the draws of the arm
-// tokens[i], laid out as Posterior.Sample does. The result holds one number for
-// each arm and draw, and can be samples itself, changed in place. A pull can ask
-// for more draws after the first, and may write them over samples: copy what has
-// to last longer, and return a table that no other call changes. tokens must stay
-// as they are.
+// tokens[i], laid out as Posterior.Sample does: expected rewards, such as the
+// chance of a click. The result holds one number for each arm and draw, and can
+// be samples itself, changed in place. A pull can ask for more draws after the
+// first, and may write them over samples: copy what has to last longer, and
+// return a table that no other call changes. tokens must stay as they are.
 //
-// A draw covers every arm, so an arm's reward can depend on the others. A
-// reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
-// choose it only when no other is left. The other policies explore, so they can
-// still choose it.
+// A draw covers every arm, so an arm's reward can depend on the others in the
+// same draw. It must not depend on other draws, whose number varies.
+//
+// A reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
+// choose it only when no other with finite rewards is left, so ask for no more
+// arms than that. The other policies explore, so they can still choose it.
 type Reward[T comparable] func(tokens []T, samples [][]float64) [][]float64
 
 // An Agent chooses among arms that each have their own learner and no context.
-// An agent never changes, so requests can share one. A *rand.Rand cannot be
-// shared.
+// An agent never changes, so requests can share one.
 type Agent[T comparable] struct {
 	arms       *ContextualAgent[T]
 	posteriors []*Posterior
@@ -34,9 +35,9 @@ type Agent[T comparable] struct {
 // LoadAgent reads an Agent that Python wrote with save_state(agent, path). The
 // arms' action tokens are read as T, such as float64, int64 or string, or any
 // if they are mixed, which makes every number a float64. The file does not say
-// which policy Python used, nor its reward functions, so those are given here and
-// to Pull. It refuses arms whose learners have pipeline steps, which are not in
-// the file either.
+// which policy Python used, nor its reward functions, so those are given here
+// and to WithReward. It refuses arms whose learners have pipeline steps, which
+// are not in the file either.
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
 	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
 		return newAgent[T](file, state, serving, policy)
@@ -71,17 +72,50 @@ func (a *Agent[T]) Tokens() []T { return a.arms.Tokens() }
 // Learner is an arm's learner, or nil if no arm has that token.
 func (a *Agent[T]) Learner(token T) *Learner { return a.arms.Learner(token) }
 
-// Pull chooses one arm when topK is 0, and otherwise a slate of min(topK, arms)
-// different arms, best first. Without a reward the draws are the rewards.
-func (a *Agent[T]) Pull(reward Reward[T], topK int, rng *rand.Rand) ([]T, error) {
-	tokens, _, err := a.arms.pull(a.posteriors, reward, topK, rng, random{rng}, false)
-	return tokens, err
+// WithReward is this agent with a reward function, or with none for nil. The
+// agent itself stays as it is, so a request can have its own.
+func (a *Agent[T]) WithReward(reward Reward[T]) *Agent[T] {
+	next := *a
+	next.arms = a.arms.WithReward(reward)
+	return &next
 }
 
-// PullWithProbabilities also returns the probability each arm had of each slot,
-// probabilities[slot][arm].
-func (a *Agent[T]) PullWithProbabilities(reward Reward[T], topK int, rng *rand.Rand) ([]T, [][]float64, error) {
-	return a.arms.pull(a.posteriors, reward, topK, rng, random{rng}, true)
+// WithRand is this agent with its own source of random numbers, so that a test
+// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+func (a *Agent[T]) WithRand(rng *rand.Rand) *Agent[T] {
+	next := *a
+	next.arms = a.arms.WithRand(rng)
+	return &next
+}
+
+// Pull chooses an arm.
+func (a *Agent[T]) Pull() (T, error) {
+	return one(a.pull(oneArm, false))
+}
+
+// PullTopK chooses a slate of k different arms, best first, or of all arms if
+// there are fewer.
+func (a *Agent[T]) PullTopK(k int) ([]T, error) {
+	arms, _, err := a.pull(max(k, 0), false)
+	return arms, err
+}
+
+// PullWithProbabilities also returns the probability that each arm had, in the
+// order of Tokens. ThompsonSampling's is the chance to be picked. The other
+// policies decide from many draws, and theirs is the chance given those.
+func (a *Agent[T]) PullWithProbabilities() (T, []float64, error) {
+	return oneWithProbabilities(a.pull(oneArm, true))
+}
+
+// PullTopKWithProbabilities also returns the probability that each arm had of
+// each place in the slate, probabilities[place][arm], as PullWithProbabilities
+// does.
+func (a *Agent[T]) PullTopKWithProbabilities(k int) ([]T, [][]float64, error) {
+	return a.pull(max(k, 0), true)
+}
+
+func (a *Agent[T]) pull(k int, probabilities bool) ([]T, [][]float64, error) {
+	return a.arms.choose(a.posteriors, k, from(a.arms.rng), probabilities)
 }
 
 // A ContextualAgent chooses among arms that each have their own learner, all
@@ -154,25 +188,54 @@ func (a *ContextualAgent[T]) at(context Row) ([]*Posterior, error) {
 	return out, nil
 }
 
-// Pull chooses one arm when topK is 0, and otherwise a slate of min(topK, arms)
-// different arms, best first. Without a reward the draws are the rewards.
-func (a *ContextualAgent[T]) Pull(context Row, reward Reward[T], topK int, rng *rand.Rand) ([]T, error) {
-	posteriors, err := a.at(context)
-	if err != nil {
-		return nil, err
-	}
-	tokens, _, err := a.pull(posteriors, reward, topK, rng, random{rng}, false)
-	return tokens, err
+// WithReward is this agent with a reward function, or with none for nil. The
+// agent itself stays as it is, so a request can have its own.
+func (a *ContextualAgent[T]) WithReward(reward Reward[T]) *ContextualAgent[T] {
+	next := *a
+	next.reward = reward
+	return &next
 }
 
-// PullWithProbabilities also returns the probability each arm had of each slot,
-// probabilities[slot][arm].
-func (a *ContextualAgent[T]) PullWithProbabilities(context Row, reward Reward[T], topK int, rng *rand.Rand) ([]T, [][]float64, error) {
+// WithRand is this agent with its own source of random numbers, so that a test
+// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+func (a *ContextualAgent[T]) WithRand(rng *rand.Rand) *ContextualAgent[T] {
+	next := *a
+	next.rng = rng
+	return &next
+}
+
+// Pull chooses an arm.
+func (a *ContextualAgent[T]) Pull(context Row) (T, error) {
+	return one(a.pull(context, oneArm, false))
+}
+
+// PullTopK chooses a slate of k different arms, best first, or of all arms if
+// there are fewer.
+func (a *ContextualAgent[T]) PullTopK(context Row, k int) ([]T, error) {
+	arms, _, err := a.pull(context, max(k, 0), false)
+	return arms, err
+}
+
+// PullWithProbabilities also returns the probability that each arm had, in the
+// order of Tokens. ThompsonSampling's is the chance to be picked. The other
+// policies decide from many draws, and theirs is the chance given those.
+func (a *ContextualAgent[T]) PullWithProbabilities(context Row) (T, []float64, error) {
+	return oneWithProbabilities(a.pull(context, oneArm, true))
+}
+
+// PullTopKWithProbabilities also returns the probability that each arm had of
+// each place in the slate, probabilities[place][arm], as PullWithProbabilities
+// does.
+func (a *ContextualAgent[T]) PullTopKWithProbabilities(context Row, k int) ([]T, [][]float64, error) {
+	return a.pull(context, max(k, 0), true)
+}
+
+func (a *ContextualAgent[T]) pull(context Row, k int, probabilities bool) ([]T, [][]float64, error) {
 	posteriors, err := a.at(context)
 	if err != nil {
 		return nil, nil, err
 	}
-	return a.pull(posteriors, reward, topK, rng, random{rng}, true)
+	return a.choose(posteriors, k, from(a.rng), probabilities)
 }
 
 // A LipschitzContextualAgent chooses among arms that share one learner, which
@@ -230,26 +293,54 @@ func (a *LipschitzContextualAgent[T]) at(rows []Row) ([]*Posterior, error) {
 	return []*Posterior{p}, err
 }
 
-// Pull chooses one arm when topK is 0, and otherwise a slate of min(topK, arms)
-// different arms, best first. rows has a row for each arm, in the order of
-// Tokens. Without a reward the draws are the rewards.
-func (a *LipschitzContextualAgent[T]) Pull(rows []Row, reward Reward[T], topK int, rng *rand.Rand) ([]T, error) {
-	posteriors, err := a.at(rows)
-	if err != nil {
-		return nil, err
-	}
-	tokens, _, err := a.pull(posteriors, reward, topK, rng, random{rng}, false)
-	return tokens, err
+// WithReward is this agent with a reward function, or with none for nil. The
+// agent itself stays as it is, so a request can have its own.
+func (a *LipschitzContextualAgent[T]) WithReward(reward Reward[T]) *LipschitzContextualAgent[T] {
+	next := *a
+	next.reward = reward
+	return &next
 }
 
-// PullWithProbabilities also returns the probability each arm had of each slot,
-// probabilities[slot][arm].
-func (a *LipschitzContextualAgent[T]) PullWithProbabilities(rows []Row, reward Reward[T], topK int, rng *rand.Rand) ([]T, [][]float64, error) {
+// WithRand is this agent with its own source of random numbers, so that a test
+// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+func (a *LipschitzContextualAgent[T]) WithRand(rng *rand.Rand) *LipschitzContextualAgent[T] {
+	next := *a
+	next.rng = rng
+	return &next
+}
+
+// Pull chooses an arm. rows has one for each arm, in the order of Tokens.
+func (a *LipschitzContextualAgent[T]) Pull(rows []Row) (T, error) {
+	return one(a.pull(rows, oneArm, false))
+}
+
+// PullTopK chooses a slate of k different arms, best first, or of all arms if
+// there are fewer.
+func (a *LipschitzContextualAgent[T]) PullTopK(rows []Row, k int) ([]T, error) {
+	arms, _, err := a.pull(rows, max(k, 0), false)
+	return arms, err
+}
+
+// PullWithProbabilities also returns the probability that each arm had, in the
+// order of Tokens. ThompsonSampling's is the chance to be picked. The other
+// policies decide from many draws, and theirs is the chance given those.
+func (a *LipschitzContextualAgent[T]) PullWithProbabilities(rows []Row) (T, []float64, error) {
+	return oneWithProbabilities(a.pull(rows, oneArm, true))
+}
+
+// PullTopKWithProbabilities also returns the probability that each arm had of
+// each place in the slate, probabilities[place][arm], as PullWithProbabilities
+// does.
+func (a *LipschitzContextualAgent[T]) PullTopKWithProbabilities(rows []Row, k int) ([]T, [][]float64, error) {
+	return a.pull(rows, max(k, 0), true)
+}
+
+func (a *LipschitzContextualAgent[T]) pull(rows []Row, k int, probabilities bool) ([]T, [][]float64, error) {
 	posteriors, err := a.at(rows)
 	if err != nil {
 		return nil, nil, err
 	}
-	return a.pull(posteriors, reward, topK, rng, random{rng}, true)
+	return a.choose(posteriors, k, from(a.rng), probabilities)
 }
 
 // An agentPart is an agent's state or its serving data. Arms that share a
@@ -276,10 +367,28 @@ func readAgent(state, serving json.RawMessage) (s, block agentPart, err error) {
 type chooser[T comparable] struct {
 	tokens []T
 	policy Policy
+	reward Reward[T]
+	rng    *rand.Rand
+}
+
+// oneArm is the k of a pull that is not for a slate.
+const oneArm = -1
+
+func one[T any](arms []T, _ [][]float64, err error) (T, error) {
+	arm, _, err := oneWithProbabilities(arms, [][]float64{nil}, err)
+	return arm, err
+}
+
+func oneWithProbabilities[T any](arms []T, probabilities [][]float64, err error) (T, []float64, error) {
+	if err != nil {
+		var none T
+		return none, nil, err
+	}
+	return arms[0], probabilities[0], nil
 }
 
 func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T], error) {
-	c := chooser[T]{make([]T, len(texts)), policy}
+	c := chooser[T]{tokens: make([]T, len(texts)), policy: policy}
 	if reflect.TypeFor[T]().Kind() == reflect.Pointer {
 		return c, fmt.Errorf("arm tokens cannot be a %v, since no two pointers are equal", reflect.TypeFor[T]())
 	}
@@ -303,13 +412,14 @@ func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T
 	return c, nil
 }
 
-// pull draws from the arms' posteriors, each of which covers the next arms or
+// choose draws from the arms' posteriors, each of which covers the next arms or
 // all of them, and lets the policy choose.
-func (c *chooser[T]) pull(posteriors []*Posterior, reward Reward[T], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]T, [][]float64, error) {
-	if err := checkTopK(topK); err != nil {
-		return nil, nil, err
+func (c *chooser[T]) choose(posteriors []*Posterior, k int, chance variates, probabilities bool) ([]T, [][]float64, error) {
+	if k == 0 {
+		return nil, nil, errors.New("bayesianbandits: k must be at least 1")
 	}
-	numbers := 0 // in one draw
+	topK := max(k, 0) // a policy is told 0 for one arm
+	numbers := 0      // in one draw
 	for _, p := range posteriors {
 		numbers += p.rows * p.outputs
 	}
@@ -325,8 +435,8 @@ func (c *chooser[T]) pull(posteriors []*Posterior, reward Reward[T], topK int, r
 			p.law.fill(rows, size, chance)
 			samples, left = append(samples, rows...), left[p.rows*size*p.outputs:]
 		}
-		if reward != nil {
-			samples = reward(c.tokens, samples)
+		if c.reward != nil {
+			samples = c.reward(c.tokens, samples)
 		}
 		if len(samples) != len(c.tokens) {
 			return nil, fmt.Errorf("bayesianbandits: rewards for %d arms, not %d", len(samples), len(c.tokens))
@@ -343,6 +453,7 @@ func (c *chooser[T]) pull(posteriors []*Posterior, reward Reward[T], topK int, r
 		return nil, nil, err
 	}
 	cells = nil // the policy has these, and more draws share the next
+	rng := from(c.rng).Rand
 	var picks []int
 	var chances [][]float64
 	if probabilities {
@@ -352,6 +463,9 @@ func (c *chooser[T]) pull(posteriors []*Posterior, reward Reward[T], topK int, r
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(picks) == 0 || probabilities && len(chances) != len(picks) {
+		return nil, nil, fmt.Errorf("bayesianbandits: the policy chose %d arms, with probabilities for %d", len(picks), len(chances))
 	}
 	tokens := make([]T, len(picks))
 	for slot, arm := range picks {

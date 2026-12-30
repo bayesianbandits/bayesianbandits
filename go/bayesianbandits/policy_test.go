@@ -244,6 +244,31 @@ func TestQuantile(t *testing.T) {
 	}
 }
 
+func TestQuantileOfInfiniteDraws(t *testing.T) {
+	if got := quantile([]float64{math.Inf(1), 1}, 0.5); !math.IsNaN(got) {
+		t.Errorf("halfway from 1 to infinity is %v, and numpy says NaN", got)
+	}
+}
+
+// TestNilIsGosOwnRandomness gives every policy nil for its random numbers.
+func TestNilIsGosOwnRandomness(t *testing.T) {
+	samples := normalDraws(6, 20, rand.New(rand.NewPCG(1, 1)))
+	for _, policy := range []Policy{
+		must(NewThompsonSampling(10)), must(NewUpperConfidenceBound(0.7, 20)), must(NewEpsilonGreedy(0.9, 20)),
+		must(NewEXP3A(0.5, 1, 20)), must(NewInformationDirectedSampling(20)),
+	} {
+		draw := func(n int) ([][]float64, error) { return normalDraws(6, n, rand.New(rand.NewPCG(2, 2))), nil }
+		for range 50 {
+			if _, err := policy.Select(samples, 2, nil); err != nil {
+				t.Error(err)
+			}
+			if _, _, err := policy.SelectWithProbabilities(samples, 2, nil, draw); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
+
 func TestBadInput(t *testing.T) {
 	nan := math.NaN()
 	for name, make := range map[string]func() error{
@@ -278,6 +303,7 @@ func TestBadInput(t *testing.T) {
 		"no draw":       {thompson, [][]float64{{1}, {2}}, 0, nil},
 		"too few draws": {thompson, [][]float64{{1}, {2}}, 0, func(int) ([][]float64, error) { return newTable(2, 1), nil }},
 		"too few arms":  {thompson, [][]float64{{1}, {2}}, 0, func(n int) ([][]float64, error) { return newTable(1, n), nil }},
+		"count of zero": {&ThompsonSampling{}, [][]float64{{1}, {2}}, 0, func(n int) ([][]float64, error) { return newTable(2, n), nil }},
 		"failed draw":   {thompson, [][]float64{{1}, {2}}, 0, func(int) ([][]float64, error) { return nil, fmt.Errorf("failed") }},
 	} {
 		if _, _, err := c.policy.SelectWithProbabilities(c.samples, c.topK, rng, c.draw); err == nil {

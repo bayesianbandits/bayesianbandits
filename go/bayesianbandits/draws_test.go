@@ -302,14 +302,13 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 	const draws = 100_000
 	for _, id := range []string{"draws-nig-few", "draws-nig-many"} {
 		c, learner := findCase(t, id)
-		rng := rand.New(rand.NewPCG(1, 2))
-		p, err := learner.Posterior(c.rows(true))
+		p, err := learner.WithRand(rand.New(rand.NewPCG(1, 2))).Posterior(c.rows(true))
 		if err != nil {
 			t.Fatal(err)
 		}
 		single := newTable(len(c.Rows), draws)
 		for d := range draws {
-			one, err := p.Sample(1, rng)
+			one, err := p.Sample(1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -317,7 +316,7 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 				single[r][d] = one[r][0]
 			}
 		}
-		many, err := p.Sample(draws, rng)
+		many, err := p.Sample(draws)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,11 +341,61 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 	}
 }
 
+func dot(x, y []float64) float64 {
+	total := 0.0
+	for i := range x {
+		total += x[i] * y[i]
+	}
+	return total
+}
+
 func TestExtendClearsItsRow(t *testing.T) {
 	s := &solver{columns: 3, cells: []float64{4, 4, 4, 4, 4, 4}[:0]}
 	for range 2 {
 		if row := s.extend(); !slices.Equal(row, make([]float64, 3)) {
 			t.Errorf("a new row holds %v", row)
+		}
+	}
+}
+
+// TestRootIsMadeWhenItPays asks for a draw at a time, as for many arms.
+func TestRootIsMadeWhenItPays(t *testing.T) {
+	_, fitted := findCase(t, "draws-normal-fill-many")
+	width := fitted.model.(*gaussian).width
+	for name, c := range map[string]struct {
+		learner            *Learner
+		rows, from, listed int // each row has the listed features after from times its place
+		after              int // draws, or 0 for never
+	}{
+		"few arms":              {fitted, 4, 3, 5, 4},
+		"few features":          {fitted, 9, 0, 3, 3},
+		"features of their own": {fitted, 12, 1, 1, 12},
+		"many arms":             {fitted, 60, 1, 1, 0},
+		"many arms, no factor":  {independent(t), 20, 1, 2, 0},
+		"few features, a dense": {independent(t), 5, 0, 4, 1},
+	} {
+		rows := make([]Row, c.rows)
+		for i := range rows {
+			for j := range c.listed {
+				rows[i].Features = append(rows[i].Features, (i*c.from+j)%max(width, 30))
+				rows[i].Values = append(rows[i].Values, float64(1+i*j%7))
+			}
+		}
+		p, err := c.learner.Posterior(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := 0
+		for d := 1; d <= 200 && after == 0; d++ {
+			if _, err := p.Sample(1); err != nil {
+				t.Fatal(err)
+			}
+			if p.law.(*gaussianLaw).root != nil {
+				after = d
+			}
+		}
+		if after != c.after {
+			t.Errorf("%s: a root after %d draws, want %d", name, after, c.after)
 		}
 	}
 }
@@ -358,7 +407,7 @@ func TestOneDrawTakesOneSolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, size := range []int{1, 100} {
-		if _, err := p.Sample(size, rand.New(rand.NewPCG(1, 1))); err != nil {
+		if _, err := p.Sample(size); err != nil {
 			t.Fatal(err)
 		}
 		if reduced := p.law.(*gaussianLaw).root != nil; reduced != (size > 1) {
@@ -374,7 +423,7 @@ func TestOneDrawTakesOneSolve(t *testing.T) {
 	if p, err = independent(t).Posterior(rows); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Sample(1, rand.New(rand.NewPCG(1, 1))); err != nil {
+	if _, err := p.Sample(1); err != nil {
 		t.Fatal(err)
 	}
 	if p.law.(*gaussianLaw).root != nil {
@@ -631,16 +680,19 @@ func TestNoiseStaysFinite(t *testing.T) {
 func TestSampleIsWhole(t *testing.T) {
 	for _, id := range []string{"draws-dirichlet-all", "draws-gamma-all", "draws-normal-few"} {
 		c, learner := findCase(t, id)
-		p, err := learner.Posterior(c.rows(true))
+		p, err := learner.WithRand(rand.New(rand.NewPCG(1, 2))).Posterior(c.rows(true))
 		if err != nil {
 			t.Fatal(err)
 		}
 		const size = 3
-		got, err := p.Sample(size, rand.New(rand.NewPCG(1, 2)))
+		got, err := p.Sample(size)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := newTable(len(c.Rows), size*max(1, len(learner.Classes())))
+		if p, err = learner.Posterior(c.rows(true)); err != nil {
+			t.Fatal(err)
+		}
 		p.law.fill(want, size, random{rand.New(rand.NewPCG(1, 2))})
 		_ = append(got[0], 9)
 		if !reflect.DeepEqual(got, want) {
@@ -652,11 +704,11 @@ func TestSampleIsWhole(t *testing.T) {
 func TestRepeatedFeatureAddsUp(t *testing.T) {
 	_, learner := findCase(t, "draws-gamma-all")
 	draw := func(row Row) string {
-		p, err := learner.Posterior([]Row{row})
+		p, err := learner.WithRand(rand.New(rand.NewPCG(1, 2))).Posterior([]Row{row})
 		if err != nil {
 			t.Fatal(err)
 		}
-		samples, err := p.Sample(1, rand.New(rand.NewPCG(1, 2)))
+		samples, err := p.Sample(1)
 		return fmt.Sprint(samples, err)
 	}
 	if got, want := draw(Row{[]int{0, 0}, []float64{1.5, 1}}), draw(Row{Values: []float64{2.5}}); got != want {
@@ -683,11 +735,11 @@ func TestScratchFitsEveryModel(t *testing.T) {
 func TestLearnerIsShared(t *testing.T) {
 	c, learner := findCase(t, "draws-normal-fill-many")
 	draw := func(seed uint64, size int) string {
-		p, err := learner.Posterior(c.rows(seed%2 == 0))
+		p, err := learner.WithRand(rand.New(rand.NewPCG(seed, 0))).Posterior(c.rows(seed%2 == 0))
 		if err != nil {
 			return err.Error()
 		}
-		samples, err := p.Sample(size, rand.New(rand.NewPCG(seed, 0)))
+		samples, err := p.Sample(size)
 		return fmt.Sprint(samples, err)
 	}
 	var group sync.WaitGroup
@@ -724,6 +776,7 @@ func TestBadRows(t *testing.T) {
 		"grouped by feature 1":    {gamma, []Row{{[]int{1}, []float64{1}}}},
 		"empty":                   {unfitted, []Row{{}}},
 		"of two lengths":          {unfitted, []Row{{nil, []float64{1, 2}}, {nil, []float64{1}}}},
+		"beyond the other row":    {unfitted, []Row{{[]int{1}, []float64{1}}, {nil, []float64{1}}}},
 	} {
 		if _, err := c.learner.Posterior(c.rows); err == nil {
 			t.Errorf("%s: no error", name)
@@ -733,7 +786,7 @@ func TestBadRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Sample(0, rand.New(rand.NewPCG(1, 1))); err == nil {
+	if _, err := p.Sample(0); err == nil {
 		t.Error("no draws: no error")
 	}
 	if _, err := unfitted.Posterior([]Row{{[]int{math.MaxInt}, []float64{1}}}); err != nil {
@@ -800,24 +853,4 @@ func TestRandomVariates(t *testing.T) {
 	if math.Abs(first-0.25) > 0.006 {
 		t.Errorf("the first class has mean probability %.4f, want 0.25", first)
 	}
-}
-
-func ExampleLoadLearner() {
-	learner, err := LoadLearner("../../conformance/models/nig.safetensors")
-	if err != nil {
-		panic(err)
-	}
-	// the features Python would give the learner, after any pipeline steps
-	row := Row{Features: []int{0, 5}, Values: []float64{1, 0.2}}
-	posterior, err := learner.Posterior([]Row{row})
-	if err != nil {
-		panic(err)
-	}
-	samples, err := posterior.Sample(1000, rand.New(rand.NewPCG(1, 2)))
-	if err != nil {
-		panic(err)
-	}
-	slices.Sort(samples[0])
-	fmt.Printf("between %.1f and %.1f with probability 0.9\n", samples[0][50], samples[0][950])
-	// Output: between -0.5 and 0.5 with probability 0.9
 }

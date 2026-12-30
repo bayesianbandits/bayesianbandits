@@ -11,7 +11,7 @@ import (
 
 // tensorFile is an open safetensors file: the length of a JSON header, the
 // header, then every tensor's bytes. Tensors are read only when asked for, so
-// the parts of a model that drawing does not need never reach memory.
+// those that drawing does not need never reach memory.
 type tensorFile struct {
 	metadata map[string]string
 	tensors  map[string]tensor
@@ -148,7 +148,11 @@ func (x *numbers) integer() int {
 	if x.width == 4 {
 		return int(int32(binary.LittleEndian.Uint32(b)))
 	}
-	return int(int64(binary.LittleEndian.Uint64(b)))
+	v := int64(binary.LittleEndian.Uint64(b))
+	if int64(int(v)) != v && x.err == nil { // on a 32-bit machine
+		x.err = fmt.Errorf("%d is too large for an int", v)
+	}
+	return int(v)
 }
 
 // floats reads a whole tensor of finite numbers.

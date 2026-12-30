@@ -104,6 +104,9 @@ func (g *gaussian) readFactor(file *tensorFile, data, indices, indptr reference)
 	var column []int32
 	for j := range n {
 		end := ends.integer()
+		if ends.err != nil {
+			return ends.err
+		}
 		if end <= g.first[j] || end > len(g.values) || end-g.first[j] > n-j {
 			return fmt.Errorf("column %d of the factor ends at %d", j, end)
 		}
@@ -111,6 +114,9 @@ func (g *gaussian) readFactor(file *tensorFile, data, indices, indptr reference)
 		column = column[:0]
 		for last := j - 1; len(column) < end-g.first[j]; {
 			i := rows.integer()
+			if rows.err != nil {
+				return rows.err
+			}
 			if i <= last || i >= n || len(column) == 0 && i != j {
 				return fmt.Errorf("column %d of the factor has row %d after %d", j, i, last)
 			}
@@ -192,7 +198,8 @@ type gaussianLaw struct {
 	known   []int32
 	others  int
 
-	// root times standard normals has the rows' covariance. It is made when
+	// root times standard normals has the rows' covariance, apart from the
+	// scale that unknown noise adds. It is made when
 	// first needed, and row r of a lower one ends after column r. twins is for
 	// a lower one, which leaves out a row that is the same as an earlier one:
 	// twins[r] is the first of them. Their draws have to be equal, or rounding
@@ -200,6 +207,9 @@ type gaussianLaw struct {
 	root  [][]float64
 	lower bool
 	twins []int
+
+	drawn int // so far without the root
+	work  int // a draw's without it, once it is known
 }
 
 type entry struct {
@@ -217,7 +227,7 @@ func (g *gaussian) at(rows []Row) (law, error) {
 			continue
 		}
 		if len(row.Values) == 0 {
-			return nil, fmt.Errorf("row %d is empty", r)
+			return nil, fmt.Errorf("row %d is empty: for a row of zeros, make Features empty but not nil", r)
 		}
 		if width < 0 {
 			width = len(row.Values)
@@ -242,7 +252,7 @@ func (g *gaussian) at(rows []Row) (law, error) {
 			if row.Features != nil {
 				feature = row.Features[i]
 			}
-			if feature < 0 || g.width >= 0 && feature >= g.width {
+			if feature < 0 || width >= 0 && feature >= width {
 				return nil, fmt.Errorf("row %d has feature %d, which the model does not", r, feature)
 			}
 			if i == len(before) {
@@ -331,21 +341,40 @@ func (l *gaussianLaw) row(r int) []entry {
 }
 
 func (l *gaussianLaw) fill(out [][]float64, size int, chance variates) {
-	solves := len(l.mean) // that reduce would take
-	if l.fewFeatures() {
-		solves = len(l.known)
+	if l.root == nil && l.rootPays(size) {
+		l.reduce()
 	}
-	if l.root == nil && size < solves {
+	if l.root == nil {
 		l.fillFromWeights(out, size, chance)
 	} else {
-		if l.root == nil {
-			l.reduce()
-		}
 		l.fillFromRoot(out, size, chance)
 	}
 	for _, row := range out {
 		invert(l.g.link, row)
 	}
+}
+
+// rootPays is whether to make the root for size more draws. It takes a solve for
+// each row or feature, and so does each draw without it. After that a draw costs
+// as much as the root has numbers, which can be more than a solve.
+func (l *gaussianLaw) rootPays(size int) bool {
+	solves, width := len(l.mean), len(l.mean)/2
+	if l.fewFeatures() {
+		solves, width = len(l.known), len(l.known)+l.others
+	}
+	if l.drawn += size; l.drawn < solves {
+		return false
+	}
+	if l.work == 0 {
+		s := solvers.Get().(*solver)
+		defer solvers.Put(s)
+		s.reach(l.g, l.known)
+		l.work = len(l.entries) + l.others
+		for _, j := range s.reached {
+			l.work += len(l.g.column(int(j)))
+		}
+	}
+	return len(l.mean)*width <= l.work
 }
 
 // invert turns scores into rewards.
@@ -540,7 +569,7 @@ func (l *gaussianLaw) twin(r int) int {
 }
 
 // solver is the scratch space for solves with L. They touch only the rows that
-// the features asked about depend on, which are few of all.
+// the features asked about depend on, usually few of all.
 type solver struct {
 	marks   []uint64 // a bit per row of L, all zero between uses
 	reached []int32  // those rows, in order
@@ -555,6 +584,9 @@ var solvers = sync.Pool{New: func() any { return new(solver) }}
 // reach finds the rows. It follows the entries of L: the elimination tree would
 // miss rows where an entry cancelled out.
 func (s *solver) reach(g *gaussian, from []int32) {
+	if s.reached = s.reached[:0]; len(from) == 0 {
+		return
+	}
 	words := len(g.mean)/64 + 1
 	if words > len(s.marks) {
 		s.marks, s.place = make([]uint64, words), make([]int32, words*64)
@@ -563,7 +595,6 @@ func (s *solver) reach(g *gaussian, from []int32) {
 	for _, row := range from {
 		marks[row/64] |= 1 << (row % 64)
 	}
-	s.reached = s.reached[:0]
 	last := -2
 	for w := range marks {
 		for marks[w] != 0 {
@@ -752,13 +783,4 @@ func addProducts(y, weights []float64, x [][]float64) {
 	for ; i < len(weights); i++ {
 		addScaled(y, x[i], weights[i])
 	}
-}
-
-func dot(x, y []float64) float64 {
-	y = y[:len(x)]
-	total := 0.0
-	for i := range x {
-		total += x[i] * y[i]
-	}
-	return total
 }
