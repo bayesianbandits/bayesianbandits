@@ -9,15 +9,14 @@ import (
 	"testing"
 )
 
-// mistakes are plausible errors, each one edit to the source. TestCases has to
-// fail with any of them in place, or the cases have a gap. The cases replay
-// random.go's choices, so its own mistakes are for the tests that count what it
-// does, and those in the draws for the draw cases and the tests around them.
+// mistakes are plausible errors, each one edit to the source. The tests for its
+// file have to fail with it in place, or they have a gap. For a policy those are
+// the recorded cases alone, since other languages have nothing else.
 var mistakes = []struct{ name, file, right, wrong string }{
 	{"tie to the later arm", "policy.go", "!(score > bar)", "!(score >= bar)"},
 	{"tie in a slate to the later arm", "policy.go", "score > r.scores[at-1]", "score >= r.scores[at-1]"},
 	{"NaN is the best score", "policy.go", "score = math.Inf(-1)", "score = math.Inf(1)"},
-	{"slate longer than the arms", "policy.go", "return min(max(topK, 1), len(samples)), checkTopK(topK)", "return max(topK, 1), checkTopK(topK)"},
+	{"slate longer than the arms", "policy.go", "return min(max(topK, 1), len(samples)), nil", "return max(topK, 1), nil"},
 
 	{"deciding draw not counted", "thompson_sampling.go", "addPicks(wins, picks, 1)", "addPicks(wins, picks, 0)"},
 	{"counts over one draw too few", "thompson_sampling.go", "float64(p.propensitySamples + 1)", "float64(p.propensitySamples)"},
@@ -74,8 +73,9 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"tiny weights rounded away", "random.go", "cumulative/total > u", "cumulative > u*total"},
 	{"arm without weight picked", "random.go", "cumulative/total > u", "cumulative/total >= u"},
 	{"arm drawn twice", "random.go", "left[picks[slot]] = 0", "left[picks[slot]] *= 1"},
-	{"explores the first arms only", "random.go", "r.Perm(n)[:k]", "r.Perm(k)"},
-	{"explores in runs", "random.go", "return r.Perm(n)[:k]", "p := r.Perm(n)[:k]; for i := range p { p[i] = (p[0] + i) % n }; return p"},
+	{"explores the first arms only", "random.go", "i + r.IntN(n-i)", "i + r.IntN(k-i)"},
+	{"explores in runs", "random.go", "return all[:k]", "for i := range k { all[i] = (all[0] + i) % n }; return all[:k]"},
+	{"explores an arm twice", "random.go", "all[i], all[j] = all[j], all[i]", "all[i] = all[j]"},
 	{"last arm never explored", "random.go", "r.IntN(below)", "r.IntN(max(1, below-1))"},
 
 	{"normals in place of a t", "gaussian.go", "if l.g.a == 0 {", "if true {"},
@@ -123,11 +123,14 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"parts added in any order", "gaussian.go", "cmp.Or(cmp.Compare(a.index, b.index), cmp.Compare(a.value, b.value))", "cmp.Compare(a.index, b.index)"},
 	{"a solve per draw when rows are fewer", "gaussian.go", "l.drawn < solves", "l.drawn < 0*solves"},
 	{"draws before not counted", "gaussian.go", "l.drawn += size", "l.drawn = size"},
-	{"root larger than a solve", "gaussian.go", "return len(l.mean)*width <= l.work", "return width >= 0"},
-	{"factor left out of a solve", "gaussian.go", "l.work += len(l.g.column(int(j)))", "l.work += 0 * int(j)"},
+	{"root larger than a solve", "gaussian.go", "with <= without &&", "with > 0 &&"},
+	{"factor left out of a solve", "gaussian.go", "solve += l.g.first[j+1] - l.g.first[j]", "solve += 0 * int(j)"},
 	{"weights take any memory", "gaussian.go", "min(size, 1+weightCells/(1+len(s.reached)+l.others))", "size"},
 	{"every batch of weights has the first draws' place", "gaussian.go", "s.solveTransposed(l.g)\n\t\tfor i := range rest {", "s.solveTransposed(l.g)\n\t\tstart := 0\n\t\tfor i := range rest {"},
-	{"a solve per row for one draw", "gaussian.go", "solves, width := len(l.mean), len(l.mean)/2", "solves, width := min(len(l.known), len(l.mean)), len(l.mean)/2"},
+	{"a solve per row for one draw", "gaussian.go", "solves, normals, numbers := len(l.mean),", "solves, normals, numbers := min(len(l.known), len(l.mean)),"},
+	{"normals left out of a draw from the root", "gaussian.go", "normalCost*normals //", "0*normals //"},
+	{"normals left out of a draw without the root", "gaussian.go", "+ normalCost*weights", "+ 0*weights"},
+	{"fold left out of the root's cost", "gaussian.go", ">= solves*solve+fold", ">= solves*solve+0*fold"},
 	{"other feature of one arm added, not combined", "gaussian.go", "math.Hypot(l.root[r][r], having[0].value)", "l.root[r][r] + having[0].value"},
 	{"other features shared by arms ignored", "gaussian.go", "row[e.index] = e.value", "row[e.index] = 0"},
 	{"arms with the same mean taken for twins", "gaussian.go", "l.mean[q] == l.mean[r] && slices.Equal(l.row(q), l.row(r))", "l.mean[q] == l.mean[r]"},
@@ -174,7 +177,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"pipeline of the first arm only", "agent.go", "if learner.steps {", "if learner.steps && i == 0 {"},
 	{"no reward for the deciding draw", "agent.go", "if c.reward != nil {", "if c.reward != nil && samples[0] != nil && size != c.policy.SamplesNeeded() {"},
 	{"no reward for later draws", "agent.go", "if c.reward != nil {", "if c.reward != nil && size == c.policy.SamplesNeeded() {"},
-	{"reward's result ignored", "agent.go", "samples = c.reward(c.tokens, samples)", "c.reward(c.tokens, samples)"},
+	{"reward's result ignored", "agent.go", "samples = c.reward(", "_ = c.reward("},
 	{"deciding draws overwritten", "agent.go", "	cells = nil", "	_ = cells"},
 	{"rewards for some arms accepted", "agent.go", "if len(samples) != len(c.tokens) {", "if false {"},
 	{"rewards of another length accepted", "agent.go", "if len(row) != size {", "if false {"},
@@ -189,8 +192,16 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"reward of one request given to all", "agent.go", "LipschitzContextualAgent[T] {\n\tnext := *a\n\tnext.reward = reward\n\treturn &next", "LipschitzContextualAgent[T] {\n\ta.reward = reward\n\treturn a"},
 	{"random numbers of one test given to all", "agent.go", "LipschitzContextualAgent[T] {\n\tnext := *a\n\tnext.rng = rng\n\treturn &next", "LipschitzContextualAgent[T] {\n\ta.rng = rng\n\treturn a"},
 	{"policy without random numbers", "agent.go", "rng := from(c.rng).Rand", "rng := c.rng"},
-	{"policy that chooses nothing", "agent.go", "len(picks) == 0 || probabilities &&", "probabilities &&"},
-	{"policy without probabilities", "agent.go", "|| probabilities && len(chances) != len(picks) {", "{"},
+	{"policy that chooses nothing", "agent.go", "len(picks) != slots || probabilities &&", "probabilities &&"},
+	{"policy without probabilities", "agent.go", "|| probabilities && len(chances) != slots {", "{"},
+	{"policy that chooses an arm there is not", "agent.go", "if arm < 0 || arm >= len(c.tokens) {", "if arm < 0 {"},
+	{"policy with too few probabilities", "agent.go", "if probabilities && len(chances[slot]) != len(c.tokens) {", "if false {"},
+	{"reward that changes the tokens", "agent.go", "c.reward(slices.Clone(c.tokens), samples)", "c.reward(c.tokens, samples)"},
+	{"reward of one request given to an agent for all", "agent.go", "Agent[T] {\n\tnext := *a\n\tnext.arms = a.arms.WithReward(reward)\n\treturn &next", "Agent[T] {\n\ta.arms = a.arms.WithReward(reward)\n\treturn a"},
+	{"reward cannot be taken away", "agent.go", "*ContextualAgent[T] {\n\tnext := *a\n\tnext.reward = reward\n", "*ContextualAgent[T] {\n\tnext := *a\n\tif reward != nil {\n\t\tnext.reward = reward\n\t}\n"},
+	{"random numbers cannot be taken away", "agent.go", "*ContextualAgent[T] {\n\tnext := *a\n\tnext.rng = rng\n", "*ContextualAgent[T] {\n\tnext := *a\n\tif rng != nil {\n\t\tnext.rng = rng\n\t}\n"},
+	{"random numbers lost with a new reward", "agent.go", "next.arms = a.arms.WithReward(reward)", "next.arms = a.arms.WithReward(reward).WithRand(nil)"},
+	{"a pull that finds probabilities for nothing", "agent.go", "one(a.pull(context, oneArm, false))", "one(a.pull(context, oneArm, true))"},
 	{"pointers for tokens", "agent.go", "Kind() == reflect.Pointer {", "Kind() == reflect.Chan {"},
 	{"tokens given away", "agent.go", "(a *LipschitzContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }", "(a *LipschitzContextualAgent[T]) Tokens() []T { return a.tokens }"},
 	{"tokens given away with a context", "agent.go", "(a *ContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }", "(a *ContextualAgent[T]) Tokens() []T { return a.tokens }"},
@@ -251,14 +262,14 @@ func TestMistakesAreCaught(t *testing.T) {
 			case m.file == "random.go":
 				test = "Test(PicksFollowProbabilities|With.*|RandomSlates|RandomVariates)"
 			case m.file == "agent.go":
-				test = "Test(AgentCases|With.*|PullsUse.*|PolicyKeeps.*|MixedOutputs|BadPulls|Tokens.*|WrongAgents.*)"
+				test = "Test(AgentCases|With.*|PullsUse.*|PolicyKeeps.*|MixedOutputs|BadPulls|Settings|Tokens.*|WrongAgents.*)"
 			case strings.Contains("gaussian.go grouped.go learner.go safetensors.go", m.file):
 				test = "Test(DrawCases|With.*|BadPulls|Root.*|EveryDraw.*|OneDraw.*|Fold.*|Extend.*|Independent.*|Spreads|Nearly.*|Twin.*|Weights.*|Noise.*|SampleIsWhole|Repeated.*|Scratch.*|BadRows|Labels.*|LongTensors|Damaged.*|CutOff.*|Tokens.*|WrongAgents.*)"
 			}
 			out, err := exec.Command("go", "test", "-count=1", "-vet=off", "-timeout=60s", "-overlay", overlay, "-run", "^"+test+"$", ".").CombinedOutput()
 			if err == nil {
 				t.Errorf("%s passed", test)
-			} else if !strings.Contains(string(out), "--- FAIL: Test") && !strings.Contains(string(out), "panic:") {
+			} else if strings.Contains(string(out), "test timed out") || !strings.Contains(string(out), "--- FAIL: Test") && !strings.Contains(string(out), "panic:") {
 				t.Errorf("did not run:\n%s", out)
 			}
 		})

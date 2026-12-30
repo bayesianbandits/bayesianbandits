@@ -44,15 +44,18 @@ type DrawFunc func(size int) ([][]float64, error)
 
 // A Policy chooses arms from posterior draws, samples[arm][draw]. Agents call
 // it, so most programs only make one. The policies here never change after they
-// are made, so requests can share one, and take nil for the random numbers of
-// math/rand/v2 itself. A *rand.Rand cannot be shared.
+// are made, so requests can share one. An agent always gives them a *rand.Rand,
+// and without an agent nil stands for the numbers of math/rand/v2 itself.
+//
+// A policy of your own needs both Select methods, also if it embeds one of
+// these: otherwise the probabilities are those of the embedded policy's choices.
 type Policy interface {
-	// SamplesNeeded is how many draws per arm the policy decides from, and is
-	// given by an agent.
+	// SamplesNeeded is how many draws of each arm an agent makes for a choice.
 	SamplesNeeded() int
 
 	// Select chooses one arm when topK is 0, and otherwise a slate of
-	// min(topK, arms) different arms, best slot first.
+	// min(topK, arms) different arms, best slot first. The arms that
+	// EpsilonGreedy explores are in random order.
 	Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error)
 
 	// SelectWithProbabilities also returns the probability each arm had of
@@ -71,14 +74,10 @@ func checkSamples(samples [][]float64, topK int) (int, error) {
 			return 0, fmt.Errorf("bayesianbandits: arm %d has %d draws, arm 0 has %d", arm, len(row), len(samples[0]))
 		}
 	}
-	return min(max(topK, 1), len(samples)), checkTopK(topK)
-}
-
-func checkTopK(topK int) error {
 	if topK < 0 {
-		return fmt.Errorf("bayesianbandits: topK must be 0 or more, got %d", topK)
+		return 0, fmt.Errorf("bayesianbandits: topK must be 0 or more, got %d", topK)
 	}
-	return nil
+	return min(max(topK, 1), len(samples)), nil
 }
 
 func checkCount(samples int) error {

@@ -173,7 +173,7 @@ func TestLongTensors(t *testing.T) {
 	order := binary.LittleEndian
 	add("floats", "F64", func(b []byte, i int) []byte { return order.AppendUint64(b, math.Float64bits(float64(i)/7)) })
 	add("short", "I32", func(b []byte, i int) []byte { return order.AppendUint32(b, uint32(-i)) })
-	add("long", "I64", func(b []byte, i int) []byte { return order.AppendUint64(b, uint64(-i<<33)) })
+	add("long", "I64", func(b []byte, i int) []byte { return order.AppendUint64(b, uint64(int64(-i)<<33)) })
 	text := f.bytes(t)
 	file, err := openTensors(bytes.NewReader(text), int64(len(text)))
 	if err != nil {
@@ -240,7 +240,7 @@ func TestDamagedDisksAreReported(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for n := range text {
+		for n := 0; n < len(text); n += 5 { // less than one number
 			_, err := read(failing{bytes.NewReader(text), int64(n)}, int64(len(text)), newLearner)
 			if err != nil && !errors.Is(err, errDisk) {
 				t.Fatalf("%s fails at %d: %v", file, n, err)

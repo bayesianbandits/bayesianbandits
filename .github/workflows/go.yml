@@ -40,4 +40,8 @@ jobs:
 
       - name: Run tests
         # -count=1: a cached pass ignores changes to conformance/
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -skip TestMistakes ./...
+
+      - name: Plant mistakes
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: go test -count=1 -timeout 30m -run TestMistakes ./...

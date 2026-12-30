@@ -155,9 +155,8 @@ func TestDrawCases(t *testing.T) {
 						t.Fatal(err)
 					}
 					l := p.law.(*gaussianLaw)
-					compareLaw(t, c, some, "weights", l.fillFromWeights)
-					l.reduce()
-					compareLaw(t, c, some, "root", l.fillFromRoot)
+					compareLaw(t, c, some, "weights", fromWeights(l))
+					compareLaw(t, c, some, "root", fromRoot(l))
 				}
 			}
 		})
@@ -280,8 +279,7 @@ func TestEveryDrawHasItsOwnNoise(t *testing.T) {
 			t.Fatal(err)
 		}
 		l := p.law.(*gaussianLaw)
-		l.reduce()
-		for route, fill := range map[string]fill{"weights": l.fillFromWeights, "root": l.fillFromRoot} {
+		for route, fill := range map[string]fill{"weights": fromWeights(l), "root": fromRoot(l)} {
 			out := newTable(len(c.Rows), draws)
 			fill(out, draws, &counting{})
 			for r, row := range out {
@@ -341,6 +339,28 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 	}
 }
 
+// reached is a solver that has reached the law's features.
+func reached(l *gaussianLaw) *solver {
+	s := new(solver)
+	s.reach(l.g, l.known)
+	return s
+}
+
+// fromWeights and fromRoot are the two ways to draw.
+func fromWeights(l *gaussianLaw) fill {
+	return func(out [][]float64, size int, chance variates) {
+		l.fillFromWeights(reached(l), out, size, chance)
+	}
+}
+
+func fromRoot(l *gaussianLaw) fill {
+	return func(out [][]float64, size int, chance variates) {
+		s := reached(l)
+		l.reduce(s)
+		l.fillFromRoot(s, out, size, chance)
+	}
+}
+
 func dot(x, y []float64) float64 {
 	total := 0.0
 	for i := range x {
@@ -361,7 +381,6 @@ func TestExtendClearsItsRow(t *testing.T) {
 // TestRootIsMadeWhenItPays asks for a draw at a time, as for many arms.
 func TestRootIsMadeWhenItPays(t *testing.T) {
 	_, fitted := findCase(t, "draws-normal-fill-many")
-	width := fitted.model.(*gaussian).width
 	for name, c := range map[string]struct {
 		learner            *Learner
 		rows, from, listed int // each row has the listed features after from times its place
@@ -373,11 +392,17 @@ func TestRootIsMadeWhenItPays(t *testing.T) {
 		"many arms":             {fitted, 60, 1, 1, 0},
 		"many arms, no factor":  {independent(t), 20, 1, 2, 0},
 		"few features, a dense": {independent(t), 5, 0, 4, 1},
+		"a slow solve":          {fitted, 36, 1, 2, 44},
+		"many features each":    {independent(t), 40, 2, 2, 71},
 	} {
+		width := c.learner.model.(*gaussian).width
+		if width < 0 {
+			width = 100
+		}
 		rows := make([]Row, c.rows)
 		for i := range rows {
 			for j := range c.listed {
-				rows[i].Features = append(rows[i].Features, (i*c.from+j)%max(width, 30))
+				rows[i].Features = append(rows[i].Features, (i*c.from+j)%width)
 				rows[i].Values = append(rows[i].Values, float64(1+i*j%7))
 			}
 		}
@@ -546,13 +571,13 @@ func unitDraws(t *testing.T, learner *Learner, rows []Row, root bool) [][]float6
 	l := p.law.(*gaussianLaw)
 	if root {
 		out := newTable(len(rows), batch) // in one batch, more than there are rows
-		l.reduce()
-		l.fillFromRoot(out, batch, &known{t: t})
+		l.reduce(reached(l))
+		l.fillFromRoot(new(solver), out, batch, &known{t: t})
 		return out
 	}
 	draws := len(l.known) + l.others + 1
 	out := newTable(len(rows), draws)
-	l.fillFromWeights(out, draws, &known{t: t})
+	l.fillFromWeights(reached(l), out, draws, &known{t: t})
 	return out
 }
 

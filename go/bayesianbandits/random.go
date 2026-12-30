@@ -46,7 +46,19 @@ func (shared) Uint64() uint64 { return rand.Uint64() }
 
 func (r random) uniform() float64      { return r.Float64() }
 func (r random) integer(below int) int { return r.IntN(below) }
-func (r random) choose(n, k int) []int { return r.Perm(n)[:k] }
+
+// choose shuffles as far as the k-th. For one it is the same as integer(n).
+func (r random) choose(n, k int) []int {
+	all := make([]int, n)
+	for i := range all {
+		all[i] = i
+	}
+	for i := range k {
+		j := i + r.IntN(n-i)
+		all[i], all[j] = all[j], all[i]
+	}
+	return all[:k]
+}
 
 func (r random) weighted(weights []float64, k int) []int {
 	left := append([]float64(nil), weights...)

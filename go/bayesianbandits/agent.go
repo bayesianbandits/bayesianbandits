@@ -15,7 +15,8 @@ import (
 // chance of a click. The result holds one number for each arm and draw, and can
 // be samples itself, changed in place. A pull can ask for more draws after the
 // first, and may write them over samples: copy what has to last longer, and
-// return a table that no other call changes. tokens must stay as they are.
+// return a table that no other call changes. To leave one number of several
+// classes per draw, write them at the start of the row and return that part.
 //
 // A draw covers every arm, so an arm's reward can depend on the others in the
 // same draw. It must not depend on other draws, whose number varies.
@@ -33,11 +34,11 @@ type Agent[T comparable] struct {
 }
 
 // LoadAgent reads an Agent that Python wrote with save_state(agent, path). The
-// arms' action tokens are read as T, such as float64, int64 or string, or any
-// if they are mixed, which makes every number a float64. The file does not say
+// arms' action tokens are read as T, such as float64, int or string, or any if
+// they are mixed, which makes every number a float64. The file does not say
 // which policy Python used, nor its reward functions, so those are given here
 // and to WithReward. It refuses arms whose learners have pipeline steps, which
-// are not in the file either.
+// are not in the file either. Errors say which file they are about.
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
 	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
 		return newAgent[T](file, state, serving, policy)
@@ -60,7 +61,9 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 	}
 	for _, p := range posteriors {
 		if l, ok := p.law.(*gaussianLaw); ok {
-			l.reduce() // now, since pulls share it
+			s := new(solver)
+			s.reach(l.g, l.known)
+			l.reduce(s) // now, since pulls share it
 		}
 	}
 	return &Agent[T]{arms, posteriors}, nil
@@ -81,7 +84,8 @@ func (a *Agent[T]) WithReward(reward Reward[T]) *Agent[T] {
 }
 
 // WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+// can repeat its pulls. It and the agents made from it are for one goroutine at
+// a time together, unlike others. For nil the numbers are Go's own again.
 func (a *Agent[T]) WithRand(rng *rand.Rand) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithRand(rng)
@@ -181,7 +185,7 @@ func (a *ContextualAgent[T]) at(context Row) ([]*Posterior, error) {
 	out := make([]*Posterior, len(a.learners))
 	for i, learner := range a.learners {
 		var err error
-		if out[i], err = learner.Posterior([]Row{context}); err != nil {
+		if out[i], err = learner.at([]Row{context}); err != nil {
 			return nil, fmt.Errorf("arm %v: %w", a.tokens[i], err)
 		}
 	}
@@ -197,7 +201,8 @@ func (a *ContextualAgent[T]) WithReward(reward Reward[T]) *ContextualAgent[T] {
 }
 
 // WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+// can repeat its pulls. It and the agents made from it are for one goroutine at
+// a time together, unlike others. For nil the numbers are Go's own again.
 func (a *ContextualAgent[T]) WithRand(rng *rand.Rand) *ContextualAgent[T] {
 	next := *a
 	next.rng = rng
@@ -233,7 +238,7 @@ func (a *ContextualAgent[T]) PullTopKWithProbabilities(context Row, k int) ([]T,
 func (a *ContextualAgent[T]) pull(context Row, k int, probabilities bool) ([]T, [][]float64, error) {
 	posteriors, err := a.at(context)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
 	}
 	return a.choose(posteriors, k, from(a.rng), probabilities)
 }
@@ -302,7 +307,8 @@ func (a *LipschitzContextualAgent[T]) WithReward(reward Reward[T]) *LipschitzCon
 }
 
 // WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls. Unlike other agents it is for one goroutine at a time.
+// can repeat its pulls. It and the agents made from it are for one goroutine at
+// a time together, unlike others. For nil the numbers are Go's own again.
 func (a *LipschitzContextualAgent[T]) WithRand(rng *rand.Rand) *LipschitzContextualAgent[T] {
 	next := *a
 	next.rng = rng
@@ -436,12 +442,15 @@ func (c *chooser[T]) choose(posteriors []*Posterior, k int, chance variates, pro
 			samples, left = append(samples, rows...), left[p.rows*size*p.outputs:]
 		}
 		if c.reward != nil {
-			samples = c.reward(c.tokens, samples)
+			samples = c.reward(slices.Clone(c.tokens), samples) // or it could change the agent's
 		}
 		if len(samples) != len(c.tokens) {
 			return nil, fmt.Errorf("bayesianbandits: rewards for %d arms, not %d", len(samples), len(c.tokens))
 		}
 		for i, row := range samples {
+			if len(row) != size && c.reward == nil {
+				return nil, fmt.Errorf("bayesianbandits: arm %v has several classes, so its agent needs WithReward", c.tokens[i])
+			}
 			if len(row) != size {
 				return nil, fmt.Errorf("bayesianbandits: arm %v has %d rewards for %d draws", c.tokens[i], len(row), size)
 			}
@@ -464,11 +473,18 @@ func (c *chooser[T]) choose(posteriors []*Posterior, k int, chance variates, pro
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(picks) == 0 || probabilities && len(chances) != len(picks) {
-		return nil, nil, fmt.Errorf("bayesianbandits: the policy chose %d arms, with probabilities for %d", len(picks), len(chances))
+	slots := min(max(topK, 1), len(c.tokens))
+	if len(picks) != slots || probabilities && len(chances) != slots {
+		return nil, nil, fmt.Errorf("bayesianbandits: the policy chose %d arms, with probabilities for %d, not %d", len(picks), len(chances), slots)
 	}
-	tokens := make([]T, len(picks))
+	tokens := make([]T, slots)
 	for slot, arm := range picks {
+		if arm < 0 || arm >= len(c.tokens) {
+			return nil, nil, fmt.Errorf("bayesianbandits: the policy chose arm %d of %d", arm, len(c.tokens))
+		}
+		if probabilities && len(chances[slot]) != len(c.tokens) {
+			return nil, nil, fmt.Errorf("bayesianbandits: the policy gave %d probabilities for %d arms", len(chances[slot]), len(c.tokens))
+		}
 		tokens[slot] = c.tokens[arm]
 	}
 	return tokens, chances, nil

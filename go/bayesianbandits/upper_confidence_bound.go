@@ -6,7 +6,8 @@ import (
 	"math/rand/v2"
 )
 
-// UpperConfidenceBound plays the arms with the largest upper quantile.
+// UpperConfidenceBound plays the arms with the largest upper quantile. That is
+// taken over fresh draws for each pull, so arms that are close take turns.
 type UpperConfidenceBound struct {
 	alpha   float64
 	samples int

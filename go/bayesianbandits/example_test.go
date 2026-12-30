@@ -35,6 +35,40 @@ func ExampleLoadLearner() {
 	// Output: between -0.5 and 0.5 with probability 0.9
 }
 
+func ExampleReward_classes() {
+	policy, err := bayesianbandits.NewThompsonSampling(1000)
+	if err != nil {
+		panic(err)
+	}
+	// each arm has a DirichletClassifier for how many items a customer buys
+	agent, err := bayesianbandits.LoadAgent[int]("../../conformance/models/agent-dirichlet.safetensors", policy)
+	if err != nil {
+		panic(err)
+	}
+	bought := func(arms []int, samples [][]float64) [][]float64 {
+		for i, arm := range arms {
+			classes := agent.Learner(arm).Classes()
+			draws := len(samples[i]) / len(classes)
+			for draw := range draws {
+				total := 0.0
+				for c, chance := range samples[i][draw*len(classes):][:len(classes)] {
+					total += chance * classes[c].(float64)
+				}
+				samples[i][draw] = total // before what is still to be read
+			}
+			samples[i] = samples[i][:draws]
+		}
+		return samples
+	}
+	rng := rand.New(rand.NewPCG(1, 2)) // for the same output every time
+	arm, probabilities, err := agent.WithReward(bought).WithRand(rng).PullWithProbabilities()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("arm %v, one of %v picked with probabilities %.2f\n", arm, agent.Tokens(), probabilities)
+	// Output: arm 20, one of [10 20] picked with probabilities [0.37 0.63]
+}
+
 func ExampleLipschitzContextualAgent() {
 	policy, err := bayesianbandits.NewThompsonSampling(1000)
 	if err != nil {

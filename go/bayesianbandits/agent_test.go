@@ -416,7 +416,7 @@ func (keeping) SelectWithProbabilities(samples [][]float64, _ int, rng *rand.Ran
 	if fmt.Sprint(samples) != before || fmt.Sprint(more) == before {
 		return nil, nil, errors.New("the draws to decide from changed")
 	}
-	return []int{0}, [][]float64{{1}}, nil
+	return []int{0}, [][]float64{{1, 0, 0}}, nil
 }
 
 func TestPolicyKeepsItsDraws(t *testing.T) {
@@ -592,6 +592,11 @@ func TestBadPulls(t *testing.T) {
 	returns := func(out ...[]float64) Reward[int] {
 		return func([]int, [][]float64) [][]float64 { return out }
 	}
+	chooses := func(chances [][]float64, picks ...int) *LipschitzContextualAgent[int] {
+		next := *shared
+		next.policy = fixed{policy, picks, chances}
+		return &next
+	}
 	one := []float64{1}
 	for name, c := range map[string]struct {
 		pull func() error
@@ -609,25 +614,23 @@ func TestBadPulls(t *testing.T) {
 			_, _, err := shared.WithReward(returns(one, one, []float64{1, 2})).PullWithProbabilities(rows)
 			return err
 		}, "arm 2 has 2 rewards for 1 draws"},
-		"no reward for classes": {func() error { _, err := classes.Pull(); return err }, "3 rewards for 1 draws"},
+		"no reward for classes": {func() error { _, err := classes.Pull(); return err }, "needs WithReward"},
 		"no draws": {func() error {
 			none := *shared
 			none.policy = &UpperConfidenceBound{}
 			_, err := none.Pull(rows)
 			return err
 		}, "asked for 0 draws"},
-		"policy without a choice": {func() error {
-			none := *shared
-			none.policy = idle{policy}
-			_, err := none.Pull(rows)
+		"policy without a choice":              {func() error { _, err := chooses(nil).Pull(rows); return err }, "chose 0 arms"},
+		"policy without probabilities":         {func() error { _, _, err := chooses(nil, 0).PullWithProbabilities(rows); return err }, "chose 1 arms, with probabilities for 0"},
+		"policy with a short slate":            {func() error { _, err := chooses(nil, 0).PullTopK(rows, 2); return err }, "chose 1 arms, with probabilities for 0, not 2"},
+		"policy with a longer slate than arms": {func() error { _, err := chooses(nil, 0, 1, 2, 0).PullTopK(rows, 4); return err }, "not 3"},
+		"policy past the last arm":             {func() error { _, err := chooses(nil, 3).Pull(rows); return err }, "chose arm 3 of 3"},
+		"policy before the first arm":          {func() error { _, err := chooses(nil, -1).Pull(rows); return err }, "chose arm -1 of 3"},
+		"policy with a probability missing": {func() error {
+			_, _, err := chooses([][]float64{{1, 0}}, 0).PullWithProbabilities(rows)
 			return err
-		}, "chose 0 arms"},
-		"policy without probabilities": {func() error {
-			none := *shared
-			none.policy = idle{policy}
-			_, _, err := none.PullWithProbabilities(rows)
-			return err
-		}, "chose 1 arms, with probabilities for 0"},
+		}, "2 probabilities for 3 arms"},
 	} {
 		if err := c.pull(); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
@@ -647,12 +650,94 @@ func TestBadPulls(t *testing.T) {
 	}
 }
 
-// idle is a policy that leaves out what it should return.
-type idle struct{ *ThompsonSampling }
+// fixed is a policy with the same answer every time.
+type fixed struct {
+	*ThompsonSampling
+	picks   []int
+	chances [][]float64
+}
 
-func (idle) Select([][]float64, int, *rand.Rand) ([]int, error) { return nil, nil }
-func (idle) SelectWithProbabilities([][]float64, int, *rand.Rand, DrawFunc) ([]int, [][]float64, error) {
-	return []int{0}, nil, nil
+func (p fixed) Select([][]float64, int, *rand.Rand) ([]int, error) { return p.picks, nil }
+func (p fixed) SelectWithProbabilities([][]float64, int, *rand.Rand, DrawFunc) ([]int, [][]float64, error) {
+	return p.picks, p.chances, nil
+}
+
+// TestSettings has rewards that decide the pull, on each kind of agent.
+func TestSettings(t *testing.T) {
+	policy := &ThompsonSampling{10}
+	row := Row{Values: make([]float64, 4)}
+	independent, err := LoadAgent[any](modelPath("agent-gamma.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := LoadLipschitzContextualAgent[any](modelPath("agent-lipschitz-nig.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("Agent", func(t *testing.T) {
+		checkSettings(t, independent, func(a *Agent[any]) *chooser[any] { return &a.arms.chooser }, (*Agent[any]).Pull)
+	})
+	t.Run("ContextualAgent", func(t *testing.T) {
+		checkSettings(t, contextual, func(a *ContextualAgent[any]) *chooser[any] { return &a.chooser },
+			func(a *ContextualAgent[any]) (any, error) { return a.Pull(row) })
+	})
+	t.Run("LipschitzContextualAgent", func(t *testing.T) {
+		checkSettings(t, shared, func(a *LipschitzContextualAgent[any]) *chooser[any] { return &a.chooser },
+			func(a *LipschitzContextualAgent[any]) (any, error) { return a.Pull([]Row{row, row, row}) })
+	})
+}
+
+type settable[A any] interface {
+	WithReward(Reward[any]) A
+	WithRand(*rand.Rand) A
+	Tokens() []any
+}
+
+func checkSettings[A settable[A]](t *testing.T, agent A, inside func(A) *chooser[any], pull func(A) (any, error)) {
+	tokens := agent.Tokens()
+	calls := 0
+	prefer := func(arm int) Reward[any] {
+		return func(tokens []any, samples [][]float64) [][]float64 {
+			calls++
+			for i := range samples {
+				samples[i][0] = 0
+				tokens[i] = "changed"
+			}
+			samples[arm][0] = 1
+			return samples
+		}
+	}
+	first := agent.WithReward(prefer(1))
+	second := first.WithReward(prefer(0))
+	for i, c := range []struct {
+		agent A
+		want  any
+	}{{first, tokens[1]}, {second, tokens[0]}, {first, tokens[1]}} {
+		if got, err := pull(c.agent); err != nil || got != c.want {
+			t.Errorf("pull %d: %v, %v, want %v", i, got, err, c.want)
+		}
+	}
+	if calls != 3 {
+		t.Errorf("%d calls of the reward for 3 pulls", calls)
+	}
+	if inside(agent).reward != nil || inside(first.WithReward(nil)).reward != nil {
+		t.Error("an agent without a reward has one")
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	seeded := first.WithRand(rng)
+	if inside(agent).rng != nil || inside(first).rng != nil || inside(seeded).rng != rng || inside(seeded).reward == nil {
+		t.Error("random numbers were put on the wrong agent")
+	}
+	if inside(seeded.WithReward(prefer(0))).rng != rng || inside(seeded.WithReward(nil)).rng != rng {
+		t.Error("a new reward lost the random numbers")
+	}
+	if own := seeded.WithRand(nil); inside(own).rng != nil || inside(own).reward == nil {
+		t.Error("the random numbers cannot be taken away")
+	}
 }
 
 // TestWithLeavesTheAgentAlone also pulls with the numbers that are used when
@@ -794,7 +879,7 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		"later serving": {"serving", `{"v": 1, "arms"`, `{"v": 3, "arms"`, "version 3"},
 		"arm missing":   {"serving", `"arms": [{"v": 1}, `, `"arms": [`, "3 arms and serving data for 2"},
 		"arms of text":  {"serving", `"arms": [`, `"arms": "all", "was": [`, "arms: json"},
-		"own draws":     {"serving", `"arms": [{"v": 1}, `, `"arms": [null, `, `arm "b": the learner's Python class`},
+		"own draws":     {"serving", `"arms": [{"v": 1}, `, `"arms": [null, `, `arm "b": the learner or an arm`},
 	} {
 		f := takeApart(t, "agent-gamma.safetensors")
 		f.replace(t, damage.part, damage.old, damage.new)

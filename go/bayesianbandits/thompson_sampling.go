@@ -16,7 +16,9 @@ type ThompsonSampling struct{ propensitySamples int }
 
 // NewThompsonSampling makes the policy. propensitySamples (Python's default is
 // 10,000) is how many extra draws SelectWithProbabilities counts over. Fewer are
-// faster and give rougher probabilities: 1,000 are within about 0.03.
+// faster and give rougher probabilities: 1,000 are within about 0.03. The arm
+// that is picked gets at least 1/(propensitySamples+1), even if its chance was
+// lower. So weighting by 1/probability counts arms that rare for too little.
 func NewThompsonSampling(propensitySamples int) (*ThompsonSampling, error) {
 	if propensitySamples < 1 {
 		return nil, fmt.Errorf("bayesianbandits: propensitySamples must be positive, got %d", propensitySamples)

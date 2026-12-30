@@ -107,8 +107,9 @@ func load(path string) error {
 			return fmt.Errorf("%s has an article this server does not know: %q", path, article)
 		}
 	}
-	// a pull fails if the model has other features
-	if _, err := choose(next, request{Count: 1}); err != nil {
+	// a row with every feature is refused by a model that has more or fewer
+	all := bayesianbandits.Row{Values: make([]float64, 3*len(columns))}
+	if _, err := next.Learner().Posterior([]bayesianbandits.Row{all}); err != nil {
 		return err
 	}
 	current.Store(next)
@@ -117,8 +118,8 @@ func load(path string) error {
 
 var errRequest = errors.New("bad request")
 
-func choose(agent *agent, q request) (answer, error) {
-	articles := agent.Tokens()
+func choose(a *agent, q request) (answer, error) {
+	articles := a.Tokens()
 	rows := make([]bayesianbandits.Row, len(articles)) // in the order of Tokens
 	left := 0
 	for i, article := range articles {
@@ -132,36 +133,39 @@ func choose(agent *agent, q request) (answer, error) {
 	}
 	worth := func(articles []string, clicks [][]float64) [][]float64 {
 		for i, article := range articles {
+			excluded := slices.Contains(q.Exclude, article)
 			for draw := range clicks[i] {
 				clicks[i][draw] *= dollars[article]
-				if slices.Contains(q.Exclude, article) {
+				if excluded {
 					clicks[i][draw] = math.Inf(-1)
 				}
 			}
 		}
 		return clicks
 	}
-	picks, chances, err := agent.WithReward(worth).PullTopKWithProbabilities(rows, q.Count)
+	picks, chances, err := a.WithReward(worth).PullTopKWithProbabilities(rows, q.Count)
 	if err != nil {
 		return answer{}, err
 	}
-	a := answer{Articles: picks}
+	out := answer{Articles: picks}
 	for place, article := range picks {
-		a.Probabilities = append(a.Probabilities, chances[place][slices.Index(articles, article)])
+		out.Probabilities = append(out.Probabilities, chances[place][slices.Index(articles, article)])
 	}
-	return a, nil
+	return out, nil
 }
 
 func status(err error) int {
 	if errors.Is(err, errRequest) {
 		return http.StatusBadRequest
 	}
+	log.Print(err)
 	return http.StatusInternalServerError
 }
 
 func pick(w http.ResponseWriter, r *http.Request) {
 	var q request
-	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+	body := http.MaxBytesReader(w, r.Body, 1<<16)
+	if err := json.NewDecoder(body).Decode(&q); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -187,7 +191,8 @@ func main() {
 		}
 	}()
 	http.HandleFunc("POST /pick", pick)
-	log.Fatal(http.ListenAndServe(":8080", nil))
+	server := http.Server{Addr: ":8080", ReadHeaderTimeout: 5 * time.Second}
+	log.Fatal(server.ListenAndServe())
 }
 ```
 
@@ -197,6 +202,7 @@ In Gin only the handler differs:
 router := gin.Default()
 router.POST("/pick", func(c *gin.Context) {
 	var q request
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
 	if err := c.ShouldBindJSON(&q); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -213,6 +219,9 @@ router.POST("/pick", func(c *gin.Context) {
 ## What can go wrong without an error
 
 - **Features that differ from Python's.** Column order, scaling, encoding and hashing all have to match. Save a few rows and their arms' tokens in Python, and compare them with your program's in a test.
+- **A reward function left behind.** Those of Python's arms and agents are not in the file, so without `WithReward` the arms are compared by the draws themselves.
+- **More features in the model than in your rows.** A `Row` that names its features leaves the others at zero. `load` above checks the number with a row that has them all.
+- **Rare arms weighted by the logged probability.** `NewThompsonSampling(n)` reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
 - **Rows in another order than `Tokens()`.** That order comes from the file, so it can change with the next one.
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
 - **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. Policies that explore can also choose it.

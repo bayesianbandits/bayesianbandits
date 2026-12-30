@@ -109,7 +109,7 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 		return nil, fmt.Errorf("serving data: %w", err)
 	}
 	if block == nil {
-		return nil, errors.New("the learner's Python class draws in its own way, so only Python can")
+		return nil, errors.New("the learner or an arm has a Python class that does this in its own way, so only Python can")
 	}
 	if block.V != 1 {
 		return nil, fmt.Errorf("serving data version %d, and this release reads version 1", block.V)
@@ -132,8 +132,9 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 	return out, nil
 }
 
-// Classes is a Dirichlet classifier's labels, each a string, a float64, a bool or
-// nil. There are none for the other models.
+// Classes is a Dirichlet classifier's labels, in the order of a draw's
+// probabilities, each a string, a float64, a bool or nil. There are none for the
+// other models.
 func (l *Learner) Classes() []any {
 	return append([]any(nil), l.classes...)
 }
@@ -142,22 +143,30 @@ func (l *Learner) Classes() []any {
 // any number of draws. With one learner for every arm, pass a row per arm: a
 // linear model then draws its weights once for all of them.
 func (l *Learner) Posterior(rows []Row) (*Posterior, error) {
+	p, err := l.at(rows)
+	if err != nil {
+		return nil, fmt.Errorf("bayesianbandits: %w", err)
+	}
+	return p, nil
+}
+
+func (l *Learner) at(rows []Row) (*Posterior, error) {
 	if len(rows) == 0 {
-		return nil, errors.New("bayesianbandits: no rows to draw for")
+		return nil, errors.New("no rows to draw for")
 	}
 	for i, row := range rows {
 		if row.Features != nil && len(row.Features) != len(row.Values) {
-			return nil, fmt.Errorf("bayesianbandits: row %d has %d features and %d values", i, len(row.Features), len(row.Values))
+			return nil, fmt.Errorf("row %d has %d features and %d values", i, len(row.Features), len(row.Values))
 		}
 		for _, x := range row.Values {
 			if math.IsNaN(x) || math.IsInf(x, 0) {
-				return nil, fmt.Errorf("bayesianbandits: row %d holds %v", i, x)
+				return nil, fmt.Errorf("row %d holds %v", i, x)
 			}
 		}
 	}
 	law, err := l.model.at(rows)
 	if err != nil {
-		return nil, fmt.Errorf("bayesianbandits: %w", err)
+		return nil, err
 	}
 	return &Posterior{law, len(rows), max(len(l.classes), 1), l.rng}, nil
 }

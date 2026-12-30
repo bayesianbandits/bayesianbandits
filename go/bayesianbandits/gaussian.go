@@ -199,17 +199,15 @@ type gaussianLaw struct {
 	others  int
 
 	// root times standard normals has the rows' covariance, apart from the
-	// scale that unknown noise adds. It is made when
-	// first needed, and row r of a lower one ends after column r. twins is for
-	// a lower one, which leaves out a row that is the same as an earlier one:
-	// twins[r] is the first of them. Their draws have to be equal, or rounding
-	// decides between arms that are alike.
-	root  [][]float64
+	// scale that unknown noise adds. It is nil until it pays to make it.
+	root [][]float64
+	// lower is whether root is square, with nothing after the diagonal.
 	lower bool
+	// twins[r] is the first row that is the same as row r, which a lower root
+	// leaves out. Both get the same draws, or rounding would choose between them.
 	twins []int
 
 	drawn int // so far without the root
-	work  int // a draw's without it, once it is known
 }
 
 type entry struct {
@@ -237,13 +235,12 @@ func (g *gaussian) at(rows []Row) (law, error) {
 		}
 	}
 	l.entries = make([]entry, 0, total)
-	type place struct{ index, met int32 } // met counts the features met before
-	places := make(map[int]place)
-	// arms tend to have the same feature in the same place
-	var before []struct {
-		feature int
-		place
+	type place struct {
+		feature    int
+		index, met int32 // met counts the features met before
 	}
+	places := make(map[int]place)
+	var before []place // arms tend to have the same feature in the same place
 	ordered := true
 	for r, row := range rows {
 		last := int32(-1)
@@ -256,10 +253,7 @@ func (g *gaussian) at(rows []Row) (law, error) {
 				return nil, fmt.Errorf("row %d has feature %d, which the model does not", r, feature)
 			}
 			if i == len(before) {
-				before = append(before, struct {
-					feature int
-					place
-				}{feature: -1})
+				before = append(before, place{feature: -1})
 			}
 			if x == 0 {
 				continue
@@ -267,11 +261,10 @@ func (g *gaussian) at(rows []Row) (law, error) {
 			if before[i].feature != feature {
 				at, known := places[feature]
 				if !known {
-					at.met = int32(len(places))
-					at.index = l.meet(feature)
+					at = place{feature, l.meet(feature), int32(len(places))}
 					places[feature] = at
 				}
-				before[i].feature, before[i].place = feature, at
+				before[i] = at
 			}
 			ordered = ordered && before[i].met > last
 			last = before[i].met
@@ -341,40 +334,48 @@ func (l *gaussianLaw) row(r int) []entry {
 }
 
 func (l *gaussianLaw) fill(out [][]float64, size int, chance variates) {
-	if l.root == nil && l.rootPays(size) {
-		l.reduce()
+	s := solvers.Get().(*solver)
+	defer solvers.Put(s)
+	if l.root == nil {
+		s.reach(l.g, l.known)
+		if l.rootPays(s, size) {
+			l.reduce(s)
+		}
 	}
 	if l.root == nil {
-		l.fillFromWeights(out, size, chance)
+		l.fillFromWeights(s, out, size, chance)
 	} else {
-		l.fillFromRoot(out, size, chance)
+		l.fillFromRoot(s, out, size, chance)
 	}
 	for _, row := range out {
 		invert(l.g.link, row)
 	}
 }
 
-// rootPays is whether to make the root for size more draws. It takes a solve for
-// each row or feature, and so does each draw without it. After that a draw costs
-// as much as the root has numbers, which can be more than a solve.
-func (l *gaussianLaw) rootPays(size int) bool {
-	solves, width := len(l.mean), len(l.mean)/2
+// normalCost is about how many additions take as long as one normal.
+const normalCost = 16
+
+// rootPays is whether to make the root for size more draws. That takes a solve
+// for each row or feature and a fold, which the draws should make up for: these
+// and as many again, since more tend to follow. A draw without the root is a
+// solve too, and can still be the cheaper one with many rows.
+func (l *gaussianLaw) rootPays(s *solver, size int) bool {
+	solves, normals, numbers := len(l.mean), len(l.mean), len(l.mean)*len(l.mean)/2
 	if l.fewFeatures() {
-		solves, width = len(l.known), len(l.known)+l.others
+		solves, normals = len(l.known), len(l.known)+l.others
+		numbers = len(l.mean) * normals
 	}
 	if l.drawn += size; l.drawn < solves {
 		return false
 	}
-	if l.work == 0 {
-		s := solvers.Get().(*solver)
-		defer solvers.Put(s)
-		s.reach(l.g, l.known)
-		l.work = len(l.entries) + l.others
-		for _, j := range s.reached {
-			l.work += len(l.g.column(int(j)))
-		}
+	solve, weights := 0, len(s.reached)+l.others
+	for _, j := range s.reached {
+		solve += l.g.first[j+1] - l.g.first[j]
 	}
-	return len(l.mean)*width <= l.work
+	without := solve + len(l.entries) + normalCost*weights
+	with := numbers*2/3 + normalCost*normals // four numbers at a time
+	fold := solves * solves * weights * 3 / 2
+	return with <= without && 2*l.drawn*without >= solves*solve+fold
 }
 
 // invert turns scores into rewards.
@@ -416,11 +417,8 @@ func scaledNormals(z, spreads []float64, chance variates) {
 // weightCells is about how many weights fillFromWeights holds at a time: 1 MiB.
 const weightCells = 1 << 17
 
-// fillFromWeights draws the weights of the rows' features.
-func (l *gaussianLaw) fillFromWeights(out [][]float64, size int, chance variates) {
-	s := solvers.Get().(*solver)
-	defer solvers.Put(s)
-	s.reach(l.g, l.known)
+// fillFromWeights draws the weights of the rows' features, which s has reached.
+func (l *gaussianLaw) fillFromWeights(s *solver, out [][]float64, size int, chance variates) {
 	columns := min(size, 1+weightCells/(1+len(s.reached)+l.others))
 	last, rest := make([]float64, columns), newTable(l.others, columns)
 	for start := 0; start < size; start += columns {
@@ -456,9 +454,7 @@ func (l *gaussianLaw) fillFromWeights(out [][]float64, size int, chance variates
 // stay in the processor's cache.
 const batch = 128
 
-func (l *gaussianLaw) fillFromRoot(out [][]float64, size int, chance variates) {
-	s := solvers.Get().(*solver)
-	defer solvers.Put(s)
+func (l *gaussianLaw) fillFromRoot(s *solver, out [][]float64, size int, chance variates) {
 	rows, columns := len(l.root[0]), min(size, batch)
 	s.cells = slices.Grow(s.cells[:0], (rows+1)*columns)[:(rows+1)*columns]
 	z, last := split(s.cells, rows, columns), s.cells[rows*columns:]
@@ -488,11 +484,8 @@ func (l *gaussianLaw) fillFromRoot(out [][]float64, size int, chance variates) {
 }
 
 // reduce makes root, a column per feature if the rows have fewer features than
-// there are rows, and otherwise a square one.
-func (l *gaussianLaw) reduce() {
-	s := solvers.Get().(*solver)
-	defer solvers.Put(s)
-	s.reach(l.g, l.known)
+// there are rows, and otherwise a square one. s has reached the features.
+func (l *gaussianLaw) reduce(s *solver) {
 	rows, known := len(l.mean), len(l.known)
 	if l.fewFeatures() {
 		s.reset(known)
@@ -602,7 +595,8 @@ func (s *solver) reach(g *gaussian, from []int32) {
 			marks[w] &= marks[w] - 1
 			s.place[j] = int32(len(s.reached))
 			s.reached = append(s.reached, int32(j))
-			if j != last+1 || !g.continues(j) { // or they are marked
+			// a column that continues the last one has only rows it marked
+			if j != last+1 || !g.continues(j) {
 				for _, i := range g.column(j)[1:] {
 					marks[i/64] |= 1 << (i % 64)
 				}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"sort"
+	"slices"
 )
 
 // EXP3A plays arms at random, in proportion to exp(eta * mean) mixed with a
@@ -138,9 +138,9 @@ func slotProbabilities(weights []float64, k int) [][]float64 {
 	}
 
 	// from before anything finishes until the k-th likeliest surely has
-	sorted := append([]float64(nil), weights...)
-	sort.Sort(sort.Reverse(sort.Float64Slice(sorted)))
-	start, end := math.Log(1e-6), math.Log(40)-logOf(sorted[k-1])
+	sorted := slices.Clone(weights)
+	slices.Sort(sorted)
+	start, end := math.Log(1e-6), math.Log(40)-logOf(sorted[arms-k])
 	points := int(math.Ceil((end-start)/logStep)) + 1
 	step := (end - start) / float64(points-1)
 

@@ -106,6 +106,32 @@ func TestPicksFollowProbabilities(t *testing.T) {
 	}
 }
 
+// TestOnePlace has slates of one arm, which are the arm that is picked alone.
+func TestOnePlace(t *testing.T) {
+	samples := [][]float64{{3, 1, 2, 0}, {2, 3, 0, 1}, {0, 2, 3, 1}, {1, 0, 1, 3}}
+	for name, policy := range map[string]Policy{
+		"ThompsonSampling":            &ThompsonSampling{10},
+		"UpperConfidenceBound":        &UpperConfidenceBound{0.7, 4},
+		"EpsilonGreedy":               &EpsilonGreedy{0.5, 4},
+		"EXP3A":                       &EXP3A{0.1, 1, 4},
+		"InformationDirectedSampling": &InformationDirectedSampling{4},
+	} {
+		for seed := range uint64(100) {
+			alone, err := policy.Select(samples, 0, rand.New(rand.NewPCG(1, seed)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			slate, err := policy.Select(samples, 1, rand.New(rand.NewPCG(1, seed)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(alone, slate) {
+				t.Fatalf("%s, seed %d: picked %v, and %v for a slate of one", name, seed, alone, slate)
+			}
+		}
+	}
+}
+
 // TestRandomSlates counts whole slates: TestPicksFollowProbabilities would miss
 // slots that are each right but depend on each other wrongly.
 func TestRandomSlates(t *testing.T) {
