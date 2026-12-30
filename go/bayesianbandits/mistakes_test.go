@@ -28,7 +28,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"new best kept with the wrong arm", "thompson_sampling.go", "math.Float64frombits(bits), by", "math.Float64frombits(bits), max(by, arm)"},
 
 	{"lower order statistic", "upper_confidence_bound.go", "if fraction == 0 {", "if fraction >= 0 {"},
-	{"quantile over n, not n-1", "upper_confidence_bound.go", "position := q * float64(len(x)-1)", "position := q * float64(len(x))"},
+	{"quantile over n, not n-1", "upper_confidence_bound.go", "position := float64(q * float64(len(x)-1))", "position := float64(q * float64(len(x)))"},
 	{"arm skipped that could just win", "upper_confidence_bound.go", "return within <= limit", "return within < limit"},
 	{"arm with NaN skipped", "upper_confidence_bound.go", "if x <= bar {", "if !(x > bar) {"},
 	{"caller's draws reordered", "upper_confidence_bound.go", "copy(scratch, row)", "scratch = row"},
