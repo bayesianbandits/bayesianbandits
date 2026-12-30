@@ -17,7 +17,14 @@ from typing import (
 import numpy as np
 from numpy.typing import NDArray
 
-from .._arm import Arm, ContextType, TokenType, _row_sliceable, _take_rows
+from .._arm import (
+    Arm,
+    ContextType,
+    TokenType,
+    _rewards_see_contexts,
+    _row_sliceable,
+    _take_rows,
+)
 from .._draw_kind import DrawKind
 
 # Arms up to which one stable sort beats partitioning: 1.7x at 10 arms by
@@ -228,7 +235,7 @@ class PolicyDefaultUpdate(Generic[ContextType, TokenType]):
         """``select_with_probabilities`` for a policy whose probabilities
         need fresh draws of the posterior, which ``draw`` makes; with
         ``split_contexts`` false the draws must take every context at once
-        (a batch reward function may combine them). This default reads
+        (a reward function may combine them). This default reads
         the probabilities off ``samples`` and ignores ``draw``."""
         return self.select_with_probabilities(samples, arms, rng, top_k)
 
@@ -266,9 +273,12 @@ class PolicyDefaultUpdate(Generic[ContextType, TokenType]):
         """Draw the samples the policy asked for, then
         ``select_with_drawn_probabilities``."""
         samples = self._draw_samples(arms, X, self.samples_needed)
+        split_contexts = not _rewards_see_contexts(arms)
         X_rows: Any = None
 
         def draw(contexts: slice, size: int) -> NDArray[np.float64]:
+            if not split_contexts:
+                return self._draw_samples(arms, X, size, DrawKind.JOINT)
             # one learner per arm: per-context marginals are the joint law
             nonlocal X_rows
             if X_rows is None:
@@ -277,7 +287,7 @@ class PolicyDefaultUpdate(Generic[ContextType, TokenType]):
             return self._draw_samples(arms, X_c, size, DrawKind.MARGINAL_ONLY)
 
         return self.select_with_drawn_probabilities(
-            samples, arms, rng, draw, top_k=top_k
+            samples, arms, rng, draw, split_contexts, top_k=top_k
         )
 
     @overload

@@ -179,6 +179,11 @@ def _accepts_context_batch(
         return False
 
 
+def _rewards_see_contexts(arms: List["Arm[Any, Any]"]) -> bool:
+    """Whether a reward function takes ``X``, so it may compare contexts."""
+    return any(_accepts_context(arm.reward_function) for arm in arms)
+
+
 def identity(x: NDArray[np.float64]) -> NDArray[np.float64]:
     return x
 

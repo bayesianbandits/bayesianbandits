@@ -801,6 +801,46 @@ def test_redraws_slice_the_featurized_batch(
     assert probs.tolist() == [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_redraws_give_a_reward_function_every_context(
+    monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """A reward function that takes ``X`` may compare contexts within a draw,
+    so it must not get a chunk of them, nor contexts drawn apart."""
+    from bayesianbandits.policies import _thompson_sampling
+
+    # 2 arms x 100 draws: two contexts a chunk
+    monkeypatch.setattr(_thompson_sampling, "_PROPENSITY_CHUNK_ELEMS", 400)
+    axis = 0 if shared else 1  # of the contexts
+
+    def best(samples: NDArray[np.float64], X: Any) -> NDArray[np.float64]:
+        """2 for the largest draw among the contexts with the largest feature"""
+        top = np.expand_dims(X[:, 0] == X.max(), 1 - axis)
+        bar = np.where(top, samples, -np.inf).max(axis=axis, keepdims=True)
+        return np.where(top & (samples >= bar - 1e-9), 2.0, 0.0)
+
+    learners = [None if shared else NormalRegressor(1.0, 1.0) for _ in range(2)]
+    arms = [
+        Arm(0, lambda samples: np.ones_like(samples), learner=learners[0]),
+        Arm(1, best, learner=learners[1]),
+    ]
+    policy = ThompsonSampling(propensity_samples=100)
+    agent: Any = (
+        LipschitzContextualAgent(
+            arms, policy, FunctionArmFeaturizer(_one_hot), NormalRegressor(1.0, 1.0)
+        )
+        if shared
+        else ContextualAgent(arms, policy)
+    )
+
+    # the two best contexts are the same, so their draws tie
+    X = np.array([[1.0], [3.0], [1.0], [3.0], [2.0]])
+    tokens, probs = agent.pull_with_probabilities(X)
+
+    assert tokens == [0, 1, 0, 1, 0]
+    assert probs[:, 1].tolist() == [0.0, 1.0, 0.0, 1.0, 0.0]
+
+
 @pytest.mark.parametrize("top_k", [None, 2])
 def test_default_raises(top_k: Any) -> None:
     with pytest.raises(NotImplementedError, match="PolicyDefaultUpdate does not"):
