@@ -363,7 +363,7 @@ def answer(case: Case) -> Case:
     finite = samples[np.isfinite(samples)]
     # sums and means of these are exact in any order; IDS also splits ties
     exact = np.all(finite * 4 % 1 == 0) and samples.shape[1] in (1, 2, 4, 8)
-    if exact and case["policy"] != "InformationDirectedSampling":
+    if exact and case["policy"] != "InformationDirectedSampling" and not more.size:
         return done
     for seed in range(5):
         r = np.random.default_rng(seed)

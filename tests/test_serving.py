@@ -213,6 +213,22 @@ class _Marginal(GammaRegressor):
         raise NotImplementedError
 
 
+class _RewardSpace(NormalRegressor):
+    def sample_reward_space(self, X, size=1, *, block_size=None):
+        raise NotImplementedError
+
+
+class _NeedsInstance:
+    def __get__(self, arm, kind):
+        if arm is None:
+            raise TypeError
+        return arm.learner.sample
+
+
+class _Descriptor(Arm[Any, Any]):
+    sample: Any = _NeedsInstance()
+
+
 class _OwnSample(Arm[Any, Any]):
     def sample(self, X: Any, size: int = 1) -> Any:
         raise NotImplementedError
@@ -255,31 +271,35 @@ def test_agents_have_a_block_for_each_learner(tmp_path):
     wrapped = AgentPipeline(steps, contextual)
     assert blocks(wrapped)["arms"][1:] == [gamma, dirichlet, None]
     assert blocks(agent(Agent, GammaRegressor(1, 1))) == {"v": 1, "arms": [gamma]}
-    for kind in _OwnSample, _OwnMarginal, _OwnToken:
+    for kind in _OwnSample, _OwnMarginal, _OwnToken, _Descriptor:
         arms = [
             Arm(0, learner=GammaRegressor(1, 1)),
             kind(1, learner=GammaRegressor(1, 1)),
         ]
         assert blocks(Agent(arms, ThompsonSampling()))["arms"] == [gamma, None]
-    for learner in _Clipped(1.0, 1.0), _Marginal(1, 1):
+    for learner in _Clipped(1.0, 1.0), _Marginal(1, 1), _RewardSpace(1.0, 1.0):
         assert blocks(learner) is None
         assert blocks(LearnerPipeline(steps, learner)) is None
     assert blocks(LearnerPipeline([], GammaRegressor(1, 1))) == {"v": 1}
     behind = blocks(LearnerPipeline(steps, GammaRegressor(1, 1)))
     assert behind == {"v": 1, "steps": True}
+    within = LearnerPipeline(steps, LearnerPipeline([], GammaRegressor(1, 1)))
+    assert blocks(within) == behind
     lookalike = SimpleNamespace(action_token=0, learner=GammaRegressor(1, 1))
     odd: Any = [Arm(1, learner=GammaRegressor(1, 1)), lookalike]
     assert Agent(odd, ThompsonSampling())._serving_state()["arms"] == [gamma, None]
     pair = blocks(agent(Agent, *(NormalRegressor(a, 1.0) for a in (1.0, 4.0))))
     assert [arm["rest"]["precision"] for arm in pair["arms"]] == [1.0, 4.0]
 
-    shared = LipschitzContextualAgent(
-        [Arm(i) for i in range(2)],
-        ThompsonSampling(),
-        FunctionArmFeaturizer(lambda X, action_tokens: np.asarray(X)),
-        NormalRegressor(3.0, 1.0),
-    )
-    assert blocks(shared)["learner"]["rest"]["precision"] == 3.0
+    def shared(*arms):
+        rows = FunctionArmFeaturizer(lambda X, action_tokens: np.asarray(X))
+        learner = NormalRegressor(3.0, 1.0)
+        return LipschitzContextualAgent(arms, ThompsonSampling(), rows, learner)
+
+    assert blocks(shared(Arm(0), Arm(1)))["learner"]["rest"]["precision"] == 3.0
+    # the shared learner makes the draws, whatever the arms' sample is
+    assert blocks(shared(Arm(0), _OwnSample(1)))["learner"]
+    assert blocks(shared(Arm(0), _OwnToken(1))) == {"v": 1, "learner": None}
 
 
 @pytest.mark.parametrize("sparse", [False, True])

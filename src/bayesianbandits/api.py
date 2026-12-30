@@ -54,6 +54,7 @@ Policy Functions
 
 """
 
+from inspect import getattr_static
 from typing import (
     Any,
     Dict,
@@ -330,6 +331,11 @@ def _arm_states(value: Any, owner: str) -> List[Tuple[Any, Any]]:
         pairs.append((pair[0], pair[1]))
     load_keys([token for token, _ in pairs], f"{owner} state arm tokens")
     return pairs
+
+
+def _plain(arm: Any, *methods: str) -> bool:
+    """Whether these methods of the arm are those of :class:`Arm`."""
+    return all(getattr_static(arm, m, None) is getattr_static(Arm, m) for m in methods)
 
 
 def _reject_shared_learner(
@@ -800,15 +806,12 @@ class ContextualAgent(MemoryUsageMixin, Generic[ContextType, TokenType]):
 
     def _serving_state(self) -> Dict[str, Any]:
         """Each arm's block, in the order of the state's ``arms``."""
-
-        def plain(arm: Any) -> bool:
-            names = "sample", "sample_marginal", "pull"
-            return all(getattr(type(arm), n, None) is getattr(Arm, n) for n in names)
-
+        methods = "sample", "sample_marginal", "pull"
         return versioned(
             SERVING_VERSION,
             arms=[
-                serving_state(arm.learner) if plain(arm) else None for arm in self.arms
+                serving_state(arm.learner) if _plain(arm, *methods) else None
+                for arm in self.arms
             ],
         )
 
@@ -1992,8 +1995,10 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
         )
 
     def _serving_state(self) -> Dict[str, Any]:
-        """The shared learner's block."""
-        return versioned(SERVING_VERSION, learner=serving_state(self.learner))
+        """The shared learner's block, unless an arm has a pull of its own."""
+        plain = all(_plain(arm, "pull") for arm in self.arms)
+        learner = serving_state(self.learner) if plain else None
+        return versioned(SERVING_VERSION, learner=learner)
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict`.
