@@ -412,7 +412,10 @@ class LearnerPipeline(MemoryUsageMixin, Generic[X_contra]):
 
     def _serving_state(self) -> Optional[Dict[str, Any]]:
         """The final learner's block, for features the steps have transformed."""
-        return serving_state(self._learner)
+        block = serving_state(self._learner)
+        if block is None or not self.steps:
+            return block
+        return {**block, "steps": True}
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict` into the final learner."""

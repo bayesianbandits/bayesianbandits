@@ -1,0 +1,47 @@
+name: Go
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go tests (${{ matrix.os }}, Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64 fuses multiply-adds, so it rounds differently
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        go: [stable]
+        include:
+          - os: ubuntu-latest
+            go: "1.22" # what go.mod asks for
+    defaults:
+      run:
+        working-directory: go/bayesianbandits
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet ./...
+
+      - name: Run tests
+        # -count=1: a cached pass ignores changes to conformance/
+        run: go test -race -count=1 -skip TestMistakes ./...
+
+      - name: Plant mistakes
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: go test -count=1 -timeout 30m -run TestMistakes ./...
