@@ -205,7 +205,7 @@ def test_prior_precision_matrix_of_an_unfitted_model(tmp_path):
 
 class _Clipped(NormalRegressor):
     def sample(self, X, size=1):
-        return super().sample(X, size).clip(0, 1)
+        raise NotImplementedError
 
 
 class _Marginal(GammaRegressor):
@@ -218,15 +218,13 @@ class _RewardSpace(NormalRegressor):
         raise NotImplementedError
 
 
-class _NeedsInstance:
+class _Unbound:
     def __get__(self, arm, kind):
-        if arm is None:
-            raise TypeError
-        return arm.learner.sample
+        raise NotImplementedError
 
 
 class _Descriptor(Arm[Any, Any]):
-    sample: Any = _NeedsInstance()
+    sample: Any = _Unbound()
 
 
 class _OwnSample(Arm[Any, Any]):
