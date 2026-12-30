@@ -598,6 +598,39 @@ def test_drawn_slate_probabilities_match_the_posterior() -> None:
     assert np.allclose(slate[:, 0], single, atol=0.012)
 
 
+@pytest.mark.parametrize("scores", [[np.nan, 1.0, 3.0], [np.nan, 1.0, np.inf]])
+@pytest.mark.parametrize(
+    "policy",
+    [
+        ThompsonSampling(propensity_samples=3),
+        UpperConfidenceBound(samples=1),
+        EpsilonGreedy(epsilon=0.0, samples=1),
+        EXP3A(eta=100.0, samples=1),
+    ],
+    ids=repr,
+)
+def test_nan_score_is_not_the_best(policy: Any, scores: List[float]) -> None:
+    """A pull ranks a NaN arm last, as a slate's first slot does."""
+    samples = np.array(scores)[:, None, None]
+    for top_k in (None, 1):
+        rng = np.random.default_rng(0)
+        chosen, probs = policy.select_with_drawn_probabilities(
+            samples, [0, 1, 2], rng, lambda _, n: samples.repeat(n, -1), top_k=top_k
+        )
+        again = policy.select(samples, [0, 1, 2], np.random.default_rng(0), top_k)
+
+        assert np.ravel(chosen) == np.ravel(again) == [2]
+        np.testing.assert_allclose(np.ravel(probs), [0.0, 0.0, 1.0], atol=1e-12)
+
+
+def test_exp3a_is_uniform_when_every_score_is_nan() -> None:
+    samples = np.full((4, 2, 3), np.nan)
+    _, probs = EXP3A(samples=3).select_with_probabilities(
+        samples, _arms(4), np.random.default_rng(0)
+    )
+    assert np.array_equal(probs, np.full((2, 4), 0.25))
+
+
 @pytest.mark.parametrize("non_finite", [False, True])
 @pytest.mark.parametrize("n_arms, top_k", [(16, 2), (66, 4), (200, 3)])
 def test_top_k_by_argmax_ranks_as_select(

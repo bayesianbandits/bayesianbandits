@@ -434,10 +434,13 @@ class EXP3A(PolicyDefaultUpdate[ContextType, TokenType]):
     ) -> NDArray[np.float64]:
         """Exponential-weights selection distribution, ``(n_arms, n_contexts)``."""
         # Mean over draws as a matvec: BLAS beats numpy's short-axis reduction.
-        # Everything after runs in place on that one (n_arms, n_contexts) buffer.
         n_draws = samples.shape[-1]
-        probs = samples @ np.full(n_draws, 1.0 / n_draws)
-        probs -= probs.max(axis=0)
+        means = samples @ np.full(n_draws, 1.0 / n_draws)
+        means[np.isnan(means)] = -np.inf  # a NaN arm scores worst
+        best = means.max(axis=0)
+        # the best arm's gap is zero even when it overflowed: inf - inf is NaN
+        probs = np.zeros_like(means)
+        np.subtract(means, best, out=probs, where=means != best)
         probs *= self.eta
         np.exp(probs, out=probs)
         probs *= (1 - self.gamma) / probs.sum(axis=0)

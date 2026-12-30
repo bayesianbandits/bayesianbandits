@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 
 from .._arm import Arm, ContextType, TokenType
 from .._draw_kind import DrawKind
-from ._base import PolicyDefaultUpdate, _top_k_indices
+from ._base import PolicyDefaultUpdate, _best_arm, _top_k_indices
 
 
 def _means(samples: NDArray[np.float64]) -> NDArray[np.floating[Any]]:
@@ -214,7 +214,7 @@ class EpsilonGreedy(PolicyDefaultUpdate[ContextType, TokenType]):
         n_arms, n_contexts, _ = samples.shape
         means = _means(samples)
         if top_k is None:
-            choices = means.argmax(axis=0)
+            choices = _best_arm(means)
             probs = np.full((n_contexts, n_arms), self.epsilon / n_arms)
             probs[np.arange(n_contexts), choices] += 1 - self.epsilon
             explore = np.flatnonzero(rng.random(n_contexts) < self.epsilon)

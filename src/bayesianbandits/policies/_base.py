@@ -34,9 +34,19 @@ def _validate_top_k(top_k: Optional[int]) -> None:
         raise ValueError(f"top_k must be None or a positive integer, got {top_k!r}.")
 
 
+def _best_arm(values: NDArray[np.floating[Any]]) -> Any:
+    """``values.argmax(axis=0)`` indices, but NaN counts as -inf instead of the best,
+    as ``_top_k_indices`` ranks it."""
+    best = values.argmax(axis=0)
+    # argmax returns a column's NaN if it has one
+    if np.isnan(values[best, np.arange(best.size)]).any():
+        return np.where(np.isnan(values), -np.inf, values).argmax(axis=0)
+    return best
+
+
 def _top_k_indices(values: NDArray[np.floating[Any]], top_k: int) -> NDArray[np.intp]:
     """``(n_contexts, min(top_k, n_arms))`` arm indices per context, best
-    ``values`` first, ties to the lower index as ``argmax`` breaks them, so
+    ``values`` first, ties to the lower index as ``_best_arm`` breaks them, so
     slot 0 is the ``top_k=None`` pick. ``values`` is ``(n_arms, n_contexts)``.
 
     Past ``_SORT_ARMS`` arms, linear in them instead of a full sort:
