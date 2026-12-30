@@ -82,6 +82,7 @@ from ._arm import (
     Learner,
     TokenType,
     _accepts_context_batch,
+    _rewards_see_contexts,
     _row_sliceable,
     _sample_context_major_blocks,
     _take_rows,
@@ -1876,6 +1877,9 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
         )
         # row of each (arm, context) in X_enriched
         rows = np.arange(len(self.arms) * len(X)).reshape(len(self.arms), len(X))
+        split_contexts = not (
+            self._couples_contexts or _rewards_see_contexts(self.arms)
+        )
         X_rows: Any = None
 
         def draw(contexts: slice, size: int) -> NDArray[np.float64]:
@@ -1887,7 +1891,7 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
             return self._sample_rewards(
                 _take_rows(X, contexts),
                 size,
-                DrawKind.CONTEXT_JOINT,
+                DrawKind.CONTEXT_JOINT if split_contexts else DrawKind.JOINT,
                 _take_rows(X_rows, rows[:, contexts].ravel()),
             )
 
@@ -1896,7 +1900,7 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
             self.arms,
             self.rng,
             draw,
-            split_contexts=not self._couples_contexts,
+            split_contexts=split_contexts,
             top_k=top_k,
         )
         if top_k is None:
