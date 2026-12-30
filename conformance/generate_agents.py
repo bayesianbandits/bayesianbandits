@@ -33,7 +33,7 @@ FOLDER = Path(__file__).parent / "agents"
 
 
 class Given(bb.ArmFeaturizer[Any]):
-    """The case's rows, whatever the context."""
+    """The case's rows, whatever the contexts."""
 
     def __init__(self, rows: Any):
         self.rows = rows
@@ -56,13 +56,26 @@ def share(samples: Any, tokens: Any) -> Any:
     return samples / samples.sum(axis=0)
 
 
-#: A case's reward function, from an arm's token. ``share`` needs all the arms.
+def spread(samples: Any, tokens: Any) -> Any:
+    return samples / samples.sum(axis=1, keepdims=True)
+
+
+#: Reward functions that need all the arms or all the contexts.
+BATCH_REWARDS: Dict[Any, Callable[[Any, Any], Any]] = {
+    "share": share,
+    "spread": spread,
+}
+
+#: A case's reward function, from an arm's token.
 REWARDS: Dict[str, Callable[[Any], Callable[[Any], Any]]] = {
     "price": lambda token: lambda samples: samples * token,
     "price to 2": lambda token: (
         lambda samples: (
             samples * token if token <= 2 else np.full_like(samples, -np.inf)
         )
+    ),
+    "price above 1": lambda token: (
+        lambda samples, X: np.where(X[:, 0] > 1, samples * token, samples)
     ),
     "class": lambda token: lambda samples: samples @ np.arange(samples.shape[-1]),
 }
@@ -85,7 +98,7 @@ def create(case: Case) -> Any:
         policy,
         Given(rows),
         learners[0],
-        batch_reward_function=share if case["reward"] == "share" else None,
+        batch_reward_function=BATCH_REWARDS.get(case["reward"]),
     )
 
 
@@ -93,7 +106,7 @@ def run(case: Case, agent: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """What ``agent`` pulls, and what it left to chance."""
     if case["learners"][0]["model"] == "Clipped":
         return [], {"refused": True}
-    context: Tuple[Any, ...] = ([0],)
+    context: Tuple[Any, ...] = ([0] * case.get("contexts", 1),)
     learners = [arm.learner for arm in agent.arms]
     if case["agent"] == "Agent":
         context = ()
@@ -106,7 +119,7 @@ def run(case: Case, agent: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         for learner in learners:
             learner.random_state, learner.random_state_ = None, normals
         agent.pull(*context)
-        rewards = agent.policy.samples[:, 0]
+        rewards = np.concatenate(agent.policy.samples)
         away = rewards - rewards[:, -1:]
         return normals.decisions, {
             "mean": rewards[:, -1].tolist(),
@@ -127,10 +140,10 @@ def run(case: Case, agent: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     chosen, probabilities = agent.pull_with_probabilities(*context, top_k=top_k)
     assert not chance.left
     name = "pick" if top_k is None else "picks"
-    return chance.decisions, {
-        name: chosen[0],
-        "probabilities": probabilities[0].tolist(),
-    }
+    answer = {name: chosen, "probabilities": probabilities.tolist()}
+    if "contexts" not in case:  # one, and not in a list
+        answer = {key: value[0] for key, value in answer.items()}
+    return chance.decisions, answer
 
 
 def restore(case: Case) -> Any:
@@ -170,10 +183,12 @@ def recipes() -> Iterator[Tuple[Case, Train]]:
         rows: Any,
         features: int,
         *pulls: Tuple[str, Optional[str], Any, Optional[str], Optional[int]],
+        contexts: Optional[int] = None,
     ) -> Iterator[Tuple[Case, Train]]:
         for name, policy, parameters, reward, top_k in pulls:
             yield (
                 {
+                    **({} if contexts is None else {"contexts": contexts}),
                     "id": f"agents-{file}-{name}",
                     "agent": agent,
                     "learners": [
@@ -219,6 +234,19 @@ def recipes() -> Iterator[Tuple[Case, Train]]:
         ("ids", *ids, "price", 2),
         ("greedy", *greedy, "price", 3),
         ("exp3a", *exp3a, "price", None),
+    )
+    yield from cases(
+        "ContextualAgent",
+        "contextual-gamma",
+        counts,
+        [1.5, 3.0, 2.0, 0.5],
+        train,
+        [[[0, 2.0]], [[0, 1.0]], [[0, 5.0]]],
+        1,
+        ("batch", *thompson, "price above 1", None),
+        ("batch-slate", *thompson, "price above 1", 2),
+        ("batch-ucb", *ucb, "price above 1", None),
+        contexts=3,
     )
     train = learn([[[1.0]] * 3, [[1.0]], []], [[4, 1, 2], [3], []])
     yield from cases(
@@ -267,6 +295,17 @@ def recipes() -> Iterator[Tuple[Case, Train]]:
         ("law", *watch, None, None),
     )
     yield from cases(
+        "ContextualAgent",
+        "contextual-normal",
+        each,
+        [2, "b", None, True],
+        learn(X, y),
+        [[[0, 1.0], [1, -0.5], [3, 2.0]], [[1, 2.0]]],
+        4,
+        ("batch-law", *watch, None, None),
+        contexts=2,
+    )
+    yield from cases(
         "Agent",
         "normal",
         each,
@@ -292,6 +331,17 @@ def recipes() -> Iterator[Tuple[Case, Train]]:
     )
     yield from cases(
         "LipschitzContextualAgent",
+        "lipschitz-nig",
+        [(nig, noisy)],
+        tokens,
+        learn(X[:1], y),
+        [*rows, [[0, 2.0]], [[3, 1.0]], [[1, -1.0], [3, 0.5]]],
+        4,
+        ("batch-law", *watch, "price", None),
+        contexts=2,
+    )
+    yield from cases(
+        "LipschitzContextualAgent",
         "lipschitz-gamma",
         [counts[0]],
         tokens,
@@ -302,6 +352,19 @@ def recipes() -> Iterator[Tuple[Case, Train]]:
         ("share", *thompson, "share", 2),
         ("limit", *thompson, "price to 2", None),
         ("greedy", *greedy, "price", None),
+    )
+    yield from cases(
+        "LipschitzContextualAgent",
+        "lipschitz-gamma",
+        [counts[0]],
+        tokens,
+        learn([[[1.0], [2.0], [2.0]]], [[4, 1, 0]]),
+        [[[0, group]] for group in (3.0, 1.0, 1.0, 2.0, 2.0, 5.0)],
+        1,
+        ("batch-share", *thompson, "share", None),
+        ("batch-spread", *thompson, "spread", None),
+        ("batch-spread-slate", *thompson, "spread", 2),
+        contexts=2,
     )
     yield from cases(
         "LipschitzContextualAgent",

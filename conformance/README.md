@@ -76,14 +76,15 @@ For the Gaussian models, two things need tests of their own, because 1e-9 is too
 
 ## An agent case
 
-A language loads the case's file as its `agent` and pulls once, for one context.
+A language loads the case's file as its `agent` and pulls once.
 
 | Key | Meaning |
 | --- | --- |
 | `agent`, `learners` | the Python class, and the constructor arguments of each arm's learner or of the one they share |
 | `file`, `sha256` | the agent in `models/` |
 | `tokens` | the arms' action tokens, in the file's order |
-| `features`, `rows` | as in a draw case. `Agent` has no rows and draws at `[1]`, `ContextualAgent` has the context, and `LipschitzContextualAgent` has what its featurizer makes for each arm |
+| `contexts` | how many contexts the pull is for. Without it there is one, and `expect` has that one's answer instead of a list |
+| `features`, `rows` | as in a draw case. `Agent` has no rows and draws at `[1]`, `ContextualAgent` has a row for each context, and `LipschitzContextualAgent` has what its featurizer makes: every context's row for the first arm, then for the next |
 | `policy`, `parameters`, `top_k` | as in a policy case |
 | `reward` | the reward function, or null |
 | `decisions` | the random numbers and choices, in order |
@@ -93,14 +94,18 @@ The rewards are
 
 - `price`: the draw times the arm's token
 - `price to 2`: the same, but `-Infinity` for a token over 2
-- `share`: the draw over the total of all arms in that draw
+- `price above 1`: the draw times the token, but only in contexts whose first feature is over 1
+- `share`: the draw over the total of all arms in that draw and context
+- `spread`: the draw over the total of all contexts in that draw, for that arm
 - `class`: the probability of class 1, plus twice that of class 2
 
 Arms that share a Gaussian learner share its draws, whatever the policy. Python draws each arm separately when neither the policy nor the reward compares arms within a draw, which is faster and gives each arm the same distribution, so its picks vary more between pulls.
 
-The deciding draws come first, all of one arm's before the next arm's. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last.
+The contexts of a pull share the draws too, so two that are the same get the same arm. When a policy decides from many draws and there is no reward function, contexts can also have draws of their own: nothing compares them, and it takes less memory.
 
-A case without a `policy` has Gaussian learners. Its `expect` is the `mean` and `covariance` of the rewards a policy is given, found as in a draw case. Learners take turns with the normals, so arms with their own learner have no covariance. There is one `chi_square` for each learner that needs one.
+The deciding draws come first, all of one arm's before the next arm's, and within an arm those of one context before the next. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last.
+
+A case without a `policy` has Gaussian learners. Its `expect` is the `mean` and `covariance` of the rewards a policy is given, found as in a draw case. With several contexts, these have the first arm's reward in each of them, then the next arm's. Learners take turns with the normals, so arms with their own learner have no covariance. There is one `chi_square` for each learner that needs one.
 
 ## Changing them
 
