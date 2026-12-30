@@ -31,6 +31,7 @@ Unreleased
 - ``pull_with_probabilities`` gives a reward function of an arm that takes
   ``X`` every context. Under ``ThompsonSampling`` a large batch was passed in
   pieces, which gave wrong probabilities for a reward that compares contexts
+  (#345)
 
 1.6.0 (2026-12-20)
 ------------------
