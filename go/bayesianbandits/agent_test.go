@@ -90,18 +90,18 @@ func (c agentCase) answer(t *testing.T) (picks [][]any, probabilities [][][]floa
 // reward is the case's reward function, as the README describes it.
 func reward[C any](t testing.TB, name string) Reward[C, any] {
 	perArm := func(change func(price float64, row []float64)) Reward[C, any] {
-		return func(samples [][][]float64, tokens []any, _ []C) [][][]float64 {
+		return func(samples [][][]float64, tokens []any, _ []C) ([][][]float64, error) {
 			for i, rows := range samples {
 				for _, row := range rows {
 					change(tokens[i].(float64), row)
 				}
 			}
-			return samples
+			return samples, nil
 		}
 	}
 	switch name {
 	case "":
-		return func(samples [][][]float64, _ []any, _ []C) [][][]float64 { return samples }
+		return func(samples [][][]float64, _ []any, _ []C) ([][][]float64, error) { return samples, nil }
 	case "price":
 		return perArm(func(price float64, row []float64) { scale(row, price) })
 	case "price to 2":
@@ -113,7 +113,7 @@ func reward[C any](t testing.TB, name string) Reward[C, any] {
 			}
 		})
 	case "share":
-		return func(samples [][][]float64, _ []any, _ []C) [][][]float64 {
+		return func(samples [][][]float64, _ []any, _ []C) ([][][]float64, error) {
 			for context, first := range samples[0] {
 				for draw := range first {
 					total := 0.0
@@ -125,10 +125,10 @@ func reward[C any](t testing.TB, name string) Reward[C, any] {
 					}
 				}
 			}
-			return samples
+			return samples, nil
 		}
 	case "spread":
-		return func(samples [][][]float64, _ []any, _ []C) [][][]float64 {
+		return func(samples [][][]float64, _ []any, _ []C) ([][][]float64, error) {
 			for _, rows := range samples {
 				for draw := range rows[0] {
 					total := 0.0
@@ -140,10 +140,10 @@ func reward[C any](t testing.TB, name string) Reward[C, any] {
 					}
 				}
 			}
-			return samples
+			return samples, nil
 		}
 	case "price above 1":
-		return func(samples [][][]float64, tokens []any, contexts []C) [][][]float64 {
+		return func(samples [][][]float64, tokens []any, contexts []C) ([][][]float64, error) {
 			for i, rows := range samples {
 				for j, row := range rows {
 					if any(contexts[j]).(Row).Values[0] > 1 {
@@ -151,10 +151,10 @@ func reward[C any](t testing.TB, name string) Reward[C, any] {
 					}
 				}
 			}
-			return samples
+			return samples, nil
 		}
 	case "class":
-		return func(samples [][][]float64, _ []any, _ []C) [][][]float64 {
+		return func(samples [][][]float64, _ []any, _ []C) ([][][]float64, error) {
 			const classes = 3
 			for _, rows := range samples {
 				for i, row := range rows {
@@ -164,7 +164,7 @@ func reward[C any](t testing.TB, name string) Reward[C, any] {
 					rows[i] = row[:len(row)/classes]
 				}
 			}
-			return samples
+			return samples, nil
 		}
 	}
 	t.Fatalf("no reward called %q", name)
@@ -197,15 +197,15 @@ type puller[C, A any] interface {
 	PullTopKWithProbabilities([]C, int) ([][]any, [][][]float64, error)
 }
 
-func ready[C any, A puller[C, A]](t testing.TB, c agentCase, a A, contexts []C, inside func(A) (chooser[C, any], scorer)) loaded {
+func ready[C any, A puller[C, A]](t testing.TB, c agentCase, a A, contexts []C, inside func(A) (chooser[C, any], func() (scorer, error))) loaded {
 	// without a reward, contexts are drawn apart, and a case has them together
 	if c.Reward != "" || c.Contexts > 0 {
 		a = a.WithReward(reward[C](t, c.Reward))
 	}
 	return loaded{a.Tokens(),
 		func(r *rand.Rand, k int, chance variates, probabilities bool) ([][]any, [][][]float64, error) {
-			chooser, at := inside(a.WithRand(r))
-			return chooser.choose(contexts, at, k, chance, probabilities)
+			chooser, prepare := inside(a.WithRand(r))
+			return chooser.choose(contexts, prepare, k, chance, probabilities)
 		},
 		func(r *rand.Rand) ([]any, error) { return a.WithRand(r).Pull(contexts) },
 		func(r *rand.Rand, k int) ([][]any, error) { return a.WithRand(r).PullTopK(contexts, k) },
@@ -243,7 +243,7 @@ func (c agentCase) load(t testing.TB, policy Policy) (loaded, error) {
 		return loaded{a.Tokens(),
 			func(r *rand.Rand, k int, chance variates, probabilities bool) ([][]any, [][][]float64, error) {
 				a := a.WithRand(r)
-				return a.arms.choose(noContext(), a.at, k, chance, probabilities)
+				return a.arms.choose(noContext(), a.prepare, k, chance, probabilities)
 			},
 			func(r *rand.Rand) ([]any, error) { return a.WithRand(r).Pull() },
 			func(r *rand.Rand, k int) ([][]any, error) { return a.WithRand(r).PullTopK(k) },
@@ -257,8 +257,8 @@ func (c agentCase) load(t testing.TB, policy Policy) (loaded, error) {
 		if err != nil {
 			return loaded{}, err
 		}
-		return ready(t, c, a, rows, func(a *ContextualAgent[any]) (chooser[Row, any], scorer) {
-			return a.chooser, func(first, last int) ([]*posterior, error) { return a.at(rows[first:last]) }
+		return ready(t, c, a, rows, func(a *ContextualAgent[any]) (chooser[Row, any], func() (scorer, error)) {
+			return a.chooser, func() (scorer, error) { return a.prepare(rows) }
 		}), nil
 	case "LipschitzContextualAgent":
 		contexts := given(max(c.Contexts, 1))
@@ -266,12 +266,8 @@ func (c agentCase) load(t testing.TB, policy Policy) (loaded, error) {
 		if err != nil {
 			return loaded{}, err
 		}
-		return ready(t, c, a, contexts, func(a *LipschitzContextualAgent[int, any]) (chooser[int, any], scorer) {
-			at, err := a.at(contexts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return a.chooser, at
+		return ready(t, c, a, contexts, func(a *LipschitzContextualAgent[int, any]) (chooser[int, any], func() (scorer, error)) {
+			return a.chooser, func() (scorer, error) { return a.prepare(contexts) }
 		}), nil
 	}
 	return loaded{}, fmt.Errorf("no agent called %s", c.Agent)
@@ -557,7 +553,7 @@ func TestContextsShareADraw(t *testing.T) {
 		t.Errorf("always picked %v", picked)
 	}
 	// so many that the later draws are for a group of them at a time
-	many := make([][]Row, drawCells/2/32+3)
+	many := make([][]Row, drawCells/2/fewestDraws+3)
 	for i := range many {
 		if many[i] = []Row{row, other}; i%3 == 0 {
 			many[i] = []Row{other, row}
@@ -585,11 +581,11 @@ func TestContextsShareADraw(t *testing.T) {
 func TestBatchIsEachContext(t *testing.T) {
 	seeded := func() *rand.Rand { return rand.New(rand.NewPCG(9, 9)) }
 	contexts := []Row{{Values: []float64{1, -0.5, 0, 2}}, {Values: []float64{0, 2, 1, 0}}, {Features: []int{3}, Values: []float64{-1}}}
-	same := func(samples [][][]float64, _ []any, given []Row) [][][]float64 {
+	same := func(samples [][][]float64, _ []any, given []Row) ([][][]float64, error) {
 		if len(given) != len(contexts) || len(samples[0]) != len(contexts) {
 			t.Errorf("the reward function got %d of %d contexts", len(given), len(contexts))
 		}
-		return samples
+		return samples, nil
 	}
 	for name, c := range map[string]struct {
 		policy Policy
@@ -660,6 +656,196 @@ func TestBatchIsEachContext(t *testing.T) {
 	}
 }
 
+// TestManyContexts repeats three contexts until they take turns in groups, or
+// with a reward function until they leave room for few draws at a time.
+func TestManyContexts(t *testing.T) {
+	_, learner := findCase(t, "draws-normal-unfitted-few")
+	rng := rand.New(rand.NewPCG(1, 2))
+	a, b := Row{Values: []float64{1, -0.5, 0, 2}}, Row{Values: []float64{0, 2, 1, 0}}
+	three := [][]Row{{a, b}, {b, a}, {a, a}}
+	keep := func(samples [][][]float64, _ []int, _ [][]Row) ([][][]float64, error) { return samples, nil }
+	for name, c := range map[string]struct {
+		draws, contexts int
+		reward          Reward[[]Row, int]
+	}{
+		"groups":                       {2000, 2*drawCells/2/fewestDraws + 5, nil},
+		"more contexts than drawCells": {20, drawCells/2 + 1, keep},
+	} {
+		agent := between(learner, 2, &ThompsonSampling{c.draws}).WithRand(rng).WithReward(c.reward)
+		many := make([][]Row, c.contexts)
+		for i := range many {
+			many[i] = three[i%3]
+		}
+		arms, table, err := agent.PullWithProbabilities(many)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		want := []float64{0.5, 0.5, 1} // of the first arm, which wins a tie
+		for i := range many {
+			if far := math.Abs(table[i][0] - want[i%3]); arms[i] != arms[i%3] || far > 4/math.Sqrt(float64(c.draws)) {
+				t.Fatalf("%s: context %d got arm %d with %v, and arm %d is the first's with %v", name, i, arms[i], table[i], arms[i%3], want[i%3])
+			}
+		}
+	}
+	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), &ThompsonSampling{5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := make([]Row, 1000)
+	for i := range same {
+		same[i] = a
+	}
+	for range 10 {
+		arms, err := contextual.WithRand(rng).Pull(same)
+		if err != nil || len(arms) != len(same) {
+			t.Fatal(len(arms), err)
+		}
+		for i := range arms {
+			if arms[i] != arms[0] {
+				t.Fatalf("context %d got arm %v, and the first, which is the same, %v", i, arms[i], arms[0])
+			}
+		}
+	}
+}
+
+// TestGroupsFollowTheCost has contexts whose arms use the same features, whose
+// weights cost less to draw once, and contexts with features of their own.
+func TestGroupsFollowTheCost(t *testing.T) {
+	const arms, contexts, each = 20, 100, 4
+	g := &gaussian{link: "identity", width: -1, first: []int{0}}
+	for j := range contexts * arms * each {
+		g.features, g.rows = append(g.features, j), append(g.rows, int32(j))
+		g.mean, g.start = append(g.mean, 0), append(g.start, len(g.below))
+		for i := j; i < (j/each+1)*each; i++ {
+			g.below, g.values = append(g.below, int32(i)), append(g.values, 1)
+		}
+		g.first = append(g.first, len(g.values))
+	}
+	agent := func(policy Policy, own bool) *LipschitzContextualAgent[int, int] {
+		return &LipschitzContextualAgent[int, int]{chooser[int, int]{tokens: given(arms), policy: policy}, &Learner{model: g},
+			func(contexts, tokens []int) (rows []Row, _ error) {
+				for arm := range tokens {
+					for context := range contexts {
+						block := arm % 2
+						if own {
+							block = context*arms + arm
+						}
+						row := Row{Values: []float64{1, float64(context), -1, float64(arm)}}
+						for f := range each {
+							row.Features = append(row.Features, block*each+f)
+						}
+						rows = append(rows, row)
+					}
+				}
+				return rows, nil
+			}}
+	}
+	for _, c := range []struct {
+		name   string
+		policy Policy
+		size   int // of a pull with probabilities
+		own    bool
+		want   int
+	}{
+		{"shared features", &UpperConfidenceBound{0.7, 100}, 100, false, drawCells / arms / 100},
+		{"own features", &UpperConfidenceBound{0.7, 100}, 100, true, 1},
+		{"shared features, one draw to decide", &ThompsonSampling{1000}, 1, false, contexts},
+		{"own features, one draw to decide", &ThompsonSampling{1000}, 1, true, 1},
+		{"more draws than fit", &UpperConfidenceBound{0.7, drawCells}, drawCells, false, 1},
+	} {
+		a := agent(c.policy, c.own)
+		at, err := a.prepare(given(contexts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.group(at, contexts, c.size); got != c.want {
+			t.Errorf("%s: %d contexts at a time, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// padding is a policy that appends to a context's draws.
+type padding struct{ Policy }
+
+func (p padding) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	pad(samples)
+	return p.Policy.SelectWithProbabilities(samples, rng, func(size int) ([][][]float64, error) {
+		more, err := draw(size)
+		pad(more)
+		return more, err
+	}, topK)
+}
+
+// pad appends to the slices it is given, and leaves what they hold alone.
+func pad(samples [][][]float64) {
+	for _, rows := range samples {
+		_ = append(rows, []float64{math.Inf(-1)})
+		for _, row := range rows {
+			_ = append(row, math.Inf(-1))
+		}
+	}
+}
+
+// TestSlicesEndWithTheirDraws has callbacks that append to what they are given,
+// which must not reach another arm, context or group.
+func TestSlicesEndWithTheirDraws(t *testing.T) {
+	_, learner := findCase(t, "draws-normal-unfitted-few")
+	rows := []Row{{Values: []float64{1, -0.5, 0, 2}}, {Values: []float64{0, 2, 1, 0}}}
+	contexts := make([][]Row, drawCells/2/fewestDraws+3)
+	for i := range contexts {
+		contexts[i] = []Row{rows[i%2], rows[1-i%2]}
+	}
+	numbered := func(samples [][][]float64, _ []int, _ [][]Row) ([][][]float64, error) {
+		for arm, rows := range samples {
+			for _, row := range rows {
+				for draw := range row {
+					row[draw] = float64(arm)
+				}
+			}
+		}
+		pad(samples)
+		return samples, nil
+	}
+	arms, table, err := between(learner, 2, &ThompsonSampling{20}).WithReward(numbered).PullWithProbabilities(contexts[:3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range arms {
+		if arms[i] != 1 || table[i][1] != 1 {
+			t.Errorf("context %d: picked arm %d with %v, want the arm worth more", i, arms[i], table[i])
+		}
+	}
+	for seed := range uint64(6) { // either arm can be the one that wins anyway
+		seeded := func(policy Policy) string {
+			arms, table, err := between(learner, 2, policy).WithRand(rand.New(rand.NewPCG(seed, 4))).PullWithProbabilities(contexts)
+			return fmt.Sprint(arms, table, err)
+		}
+		if seeded(padding{&ThompsonSampling{20}}) != seeded(&ThompsonSampling{20}) {
+			t.Error("a policy that appends to its draws changed the answers")
+		}
+	}
+}
+
+// TestWidthIsOneForAPull has a model never fitted, which takes the width of the
+// rows it is given, with groups of one context.
+func TestWidthIsOneForAPull(t *testing.T) {
+	_, learner := findCase(t, "draws-normal-unfitted-few")
+	short, long, beyond := Row{Values: []float64{1}}, Row{Values: []float64{1, 2}}, Row{Features: []int{1}, Values: []float64{2}}
+	for _, samples := range []int{10, drawCells} {
+		for _, odd := range []Row{long, beyond} {
+			policy := &UpperConfidenceBound{0.7, samples}
+			_, err := between(learner, 2, policy).Pull([][]Row{{short, short}, {short, odd}})
+			if err == nil || !strings.Contains(err.Error(), "the row of context 1 for arm 1 has") {
+				t.Errorf("%d draws, %v: error %v", samples, odd, err)
+			}
+			own := &ContextualAgent[int]{chooser[Row, int]{tokens: given(2), policy: policy}, []*Learner{learner, learner}}
+			if _, err := own.Pull([]Row{short, odd}); err == nil || !strings.Contains(err.Error(), "the row of context 1 for arm 0 has") {
+				t.Errorf("%d draws, %v, arms with their own learner: error %v", samples, odd, err)
+			}
+		}
+	}
+}
+
 // keeping is a policy that still reads its draws after asking for more, and that
 // needs random numbers.
 type keeping struct{ *ThompsonSampling }
@@ -669,6 +855,12 @@ func (keeping) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, dr
 	before := fmt.Sprint(samples)
 	more, err := draw(1)
 	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := draw(300); err != nil {
+		return nil, nil, err
+	}
+	if more, err = draw(2); err != nil {
 		return nil, nil, err
 	}
 	if fmt.Sprint(samples) != before || fmt.Sprint(more) == before {
@@ -767,16 +959,13 @@ func TestMixedOutputs(t *testing.T) {
 	var posteriors []*posterior
 	for _, id := range []string{"draws-gamma-all", "draws-dirichlet-all", "draws-gamma-all"} {
 		_, learner := findCase(t, id)
-		p, err := learner.at(one)
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := learner.at(one)
 		posteriors = append(posteriors, p)
 	}
 	const draws = 50
 	c := &chooser[int, string]{tokens: []string{"a", "b", "c"}, policy: &ThompsonSampling{draws}}
 	again := random{rand.New(rand.NewPCG(1, 2))}
-	c.reward = func(contexts [][][]float64, _ []string, _ []int) [][][]float64 {
+	c.reward = func(contexts [][][]float64, _ []string, _ []int) ([][][]float64, error) {
 		samples := slices.Concat(contexts...)
 		size := len(samples[0])
 		for i, p := range posteriors {
@@ -794,10 +983,10 @@ func TestMixedOutputs(t *testing.T) {
 			}
 		}
 		contexts[1][0] = samples[1][:size]
-		return contexts
+		return contexts, nil
 	}
-	at := func(int, int) ([]*posterior, error) { return posteriors, nil }
-	if _, _, err := c.choose(given(1), at, oneArm, from(rand.New(rand.NewPCG(1, 2))), true); err != nil {
+	prepare := func() (scorer, error) { return func(int, int) []*posterior { return posteriors }, nil }
+	if _, _, err := c.choose(given(1), prepare, oneArm, from(rand.New(rand.NewPCG(1, 2))), true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -833,9 +1022,9 @@ func TestAgentIsShared(t *testing.T) {
 
 // never is a reward that must not be asked for.
 func never(t *testing.T) Reward[int, int] {
-	return func([][][]float64, []int, []int) [][][]float64 {
+	return func([][][]float64, []int, []int) ([][][]float64, error) {
 		t.Error("drew for a pull that cannot be")
-		return nil
+		return nil, nil
 	}
 }
 
@@ -860,6 +1049,11 @@ func TestBadPulls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	byGroup, err := LoadContextualAgent[int](modelPath("agent-dirichlet.safetensors"), &UpperConfidenceBound{0.7, 40_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unfitted := findCase(t, "draws-normal-unfitted-few")
 	type agent = LipschitzContextualAgent[int, int]
 	with := func(change func(*agent)) *agent {
 		next := *shared
@@ -867,7 +1061,7 @@ func TestBadPulls(t *testing.T) {
 		return &next
 	}
 	returns := func(out ...[][]float64) *agent {
-		return shared.WithReward(func([][][]float64, []int, []int) [][][]float64 { return out })
+		return shared.WithReward(func([][][]float64, []int, []int) ([][][]float64, error) { return out, nil })
 	}
 	chooses := func(chances [][][]float64, picks ...[]int) *agent {
 		return with(func(a *agent) { a.policy = fixed{policy, picks, chances} })
@@ -887,40 +1081,69 @@ func TestBadPulls(t *testing.T) {
 		pull func() error
 		says string
 	}{
-		"context too narrow":       {func() error { _, err := contextual.Pull([]Row{narrow}); return err }, "arm 2: row 0 "},
-		"later context too narrow": {func() error { _, err := contextual.Pull([]Row{row, narrow}); return err }, "arm 2: row 1 "},
+		"context too narrow":       {func() error { _, err := contextual.Pull([]Row{narrow}); return err }, "the row of context 0 for arm 2 has 1 features, not 4"},
+		"later context too narrow": {func() error { _, err := contextual.Pull([]Row{row, narrow}); return err }, "the row of context 1 for arm 2 has 1 features, not 4"},
 		"no contexts":              {func() error { _, err := contextual.Pull(nil); return err }, "no contexts"},
-		"no contexts to featurize": {pull(shared, 0), "no contexts"},
-		"row missing":              {pull(featurizes([]Row{row, row, row, row, row}, nil), 2), "arm featurizer: 5 rows for 3 arms and 2 contexts"},
-		"featurizer that fails":    {pull(featurizes(nil, broken), 1), "arm featurizer: no such reader"},
+		"no contexts to featurize": {pull(with(func(a *agent) {
+			a.featurize = func([]int, []int) ([]Row, error) { t.Error("made features for no contexts"); return nil, nil }
+		}), 0), "no contexts"},
+		"row missing":           {pull(featurizes([]Row{row, row, row, row, row}, nil), 2), "the arm featurizer returned 5 rows for 3 arms and 2 contexts"},
+		"featurizer that fails": {pull(featurizes(nil, broken), 1), "arm featurizer: no such reader"},
 		"context bad in a later group": {pull(with(func(a *agent) {
 			a.policy, a.featurize = &EXP3A{0, 1, 30_000}, givenRows[int]([]Row{row, row, row, narrow, row, row})
-		}), 2), "from context 1: row 1 "},
-		"empty slate": {func() error { _, err := shared.WithReward(never(t)).PullTopK(given(1), 0); return err }, "at least 1"},
+		}), 2), "the row of context 1 for arm 1 has 1 features, not 4"},
+		"one context's rows for two": {pull(featurizes([]Row{row, row, row}, nil), 2), "the arm featurizer returned 3 rows for 3 arms and 2 contexts"},
+		"row too many":               {pull(featurizes([]Row{row, row, row, row}, nil), 1), "the arm featurizer returned 4 rows for 3 arms and 1 contexts"},
+		"arm of another width": {func() error {
+			next := *contextual
+			next.learners = []*Learner{contextual.learners[1], contextual.learners[1], shared.learner}
+			next.learners[0] = unfitted
+			_, err := next.Pull([]Row{narrow})
+			return err
+		}, "the row of context 0 for arm b has 1 features, not 4"},
+		"classes without a reward in groups": {func() error {
+			_, err := byGroup.Pull([]Row{narrow, narrow})
+			return err
+		}, "needs WithReward"},
+		"policy that fails":       {pull(with(func(a *agent) { a.policy = &refusing{&UpperConfidenceBound{0.7, 40_000}, 0, broken} }), 3), "no such reader"},
+		"policy that fails later": {pull(with(func(a *agent) { a.policy = &refusing{&UpperConfidenceBound{0.7, 40_000}, 2, broken} }), 3), "no such reader"},
+		"empty slate":             {func() error { _, err := shared.WithReward(never(t)).PullTopK(given(1), 0); return err }, "at least 1"},
 		"negative slate": {func() error {
 			_, _, err := shared.WithReward(never(t)).PullTopKWithProbabilities(given(1), oneArm)
 			return err
 		}, "at least 1"},
 		"reward missing":                           {pull(returns(one, one), 1), "2 arms, not 3"},
-		"reward missing a context":                 {pull(returns([][]float64{{1}, {1}}, one, one), 2), "arm 1 has rewards in 1 contexts, not 2"},
-		"reward too long":                          {both(returns(one, one, [][]float64{{1, 2}}), 1), "arm 2 has 2 rewards for 1 draws"},
-		"later reward too long":                    {pull(returns([][]float64{{1}, {1, 2}}, [][]float64{{1}, {1}}, [][]float64{{1}, {1}}), 2), "arm 3 has 2 rewards for 1 draws"},
+		"reward for an arm too many":               {pull(returns(one, one, one, one), 1), "4 arms, not 3"},
+		"reward for a context too many":            {pull(returns([][]float64{{1}, {1}}, one, one), 1), "returned 2 contexts for arm 3, not 1"},
+		"reward missing a context":                 {pull(returns([][]float64{{1}, {1}}, one, one), 2), "returned 1 contexts for arm 1, not 2"},
+		"reward too long":                          {both(returns(one, one, [][]float64{{1, 2}}), 1), "returned 2 numbers for arm 2, not one for each of 1 draws"},
+		"later reward too long":                    {pull(returns([][]float64{{1}, {1, 2}}, [][]float64{{1}, {1}}, [][]float64{{1}, {1}}), 2), "returned 2 numbers for arm 3, not one for each of 1 draws"},
 		"no reward for classes":                    {func() error { _, err := classes.Pull(); return err }, "needs WithReward"},
 		"no draws":                                 {pull(with(func(a *agent) { a.policy = &UpperConfidenceBound{} }), 1), "asked for 0 draws"},
 		"no more draws":                            {both(with(func(a *agent) { a.policy = noMore{policy} }), 1), "asked for 0 draws"},
 		"policy without a choice":                  {pull(chooses(nil, nil), 1), "chose 0 arms"},
 		"policy without a context":                 {pull(chooses(nil, []int{0}), 2), "chose in 1 contexts, with probabilities in 0, not 2"},
 		"policy without a context's probabilities": {both(chooses(nil, []int{0}), 1), "chose in 1 contexts, with probabilities in 0, not 1"},
-		"policy without probabilities":             {both(chooses([][][]float64{nil}, []int{0}), 1), "chose 1 arms, with probabilities for 0"},
-		"policy with a short slate":                {func() error { _, err := chooses(nil, []int{0}).PullTopK(given(1), 2); return err }, "chose 1 arms, with probabilities for 2, not 2"},
+		"policy without probabilities":             {both(chooses([][][]float64{nil}, []int{0}), 1), "gave probabilities for 0 places, not 1"},
+		"policy with a short slate":                {func() error { _, err := chooses(nil, []int{0}).PullTopK(given(1), 2); return err }, "chose 1 arms in a context, not 2"},
 		"policy with a longer slate than arms":     {func() error { _, err := chooses(nil, []int{0, 1, 2, 0}).PullTopK(given(1), 4); return err }, "not 3"},
-		"policy past the last arm":                 {pull(chooses(nil, []int{3}), 1), "chose arm 3 of 3"},
-		"policy before the first arm":              {pull(chooses(nil, []int{-1}), 1), "chose arm -1 of 3"},
-		"policy with a probability missing":        {both(chooses([][][]float64{{{1, 0}}}, []int{0}), 1), "2 probabilities for 3 arms"},
+		"policy with a later slate short":          {pull(chooses(nil, []int{0}, nil), 2), "chose 0 arms in a context, not 1"},
+		"policy with a later place missing": {func() error {
+			_, _, err := chooses([][][]float64{{{1, 0, 0}, {1}}}, []int{0, 1}).PullTopKWithProbabilities(given(1), 2)
+			return err
+		}, "1 probabilities for 3 arms"},
+		"policy with a later context's probability missing": {both(chooses([][][]float64{{{1, 0, 0}}, {{1}}}, []int{0}, []int{0}), 2), "1 probabilities for 3 arms"},
+		"policy past the last arm":                          {pull(chooses(nil, []int{3}), 1), "chose arm 3 of 3"},
+		"policy before the first arm":                       {pull(chooses(nil, []int{-1}), 1), "chose arm -1 of 3"},
+		"policy with a probability missing":                 {both(chooses([][][]float64{{{1, 0}}}, []int{0}), 1), "2 probabilities for 3 arms"},
 	} {
 		if err := c.pull(); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
 		}
+	}
+	fails := shared.WithReward(func([][][]float64, []int, []int) ([][][]float64, error) { return nil, broken })
+	if err := pull(fails, 1)(); !errors.Is(err, broken) || !strings.Contains(err.Error(), "reward function") {
+		t.Errorf("the reward function's error is lost in %v", err)
 	}
 	if err := pull(featurizes(nil, broken), 1)(); !errors.Is(err, broken) {
 		t.Errorf("the featurizer's error is lost in %v", err)
@@ -937,6 +1160,20 @@ func TestBadPulls(t *testing.T) {
 	if shared.Tokens()[0] == 9 || contextual.Tokens()[0] == 9 || classes.Tokens()[0] == 9 {
 		t.Error("the caller changed an agent's tokens")
 	}
+}
+
+// refusing is a policy that stops with an error after some calls.
+type refusing struct {
+	*UpperConfidenceBound
+	left int
+	err  error
+}
+
+func (p *refusing) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+	if p.left--; p.left < 0 {
+		return nil, p.err
+	}
+	return p.UpperConfidenceBound.Select(samples, rng, topK)
 }
 
 // noMore asks for more draws, but none.
@@ -1003,7 +1240,7 @@ func checkSettings[A settable[A]](t *testing.T, agent A, inside func(A) *chooser
 	tokens := agent.Tokens()
 	calls := 0
 	prefer := func(arm int) Reward[Row, any] {
-		return func(samples [][][]float64, tokens []any, contexts []Row) [][][]float64 {
+		return func(samples [][][]float64, tokens []any, contexts []Row) ([][][]float64, error) {
 			calls++
 			if len(contexts) != 1 || len(contexts[0].Values) == 0 {
 				t.Errorf("given the contexts %v", contexts)
@@ -1013,7 +1250,7 @@ func checkSettings[A settable[A]](t *testing.T, agent A, inside func(A) *chooser
 				tokens[i] = "changed"
 			}
 			samples[arm][0][0] = 1
-			return samples
+			return samples, nil
 		}
 	}
 	first := agent.WithReward(prefer(1))
@@ -1051,13 +1288,13 @@ func TestWithLeavesTheAgentAlone(t *testing.T) {
 	rows := []Row{{Values: []float64{1}}, {Values: []float64{1}}}
 	learner := independent(t)
 	agent := between(learner, 2, &ThompsonSampling{10})
-	first := func(samples [][][]float64, _ []int, _ [][]Row) [][][]float64 {
+	first := func(samples [][][]float64, _ []int, _ [][]Row) ([][][]float64, error) {
 		samples[1][0][0] = math.Inf(-1)
-		return samples
+		return samples, nil
 	}
-	second := func(samples [][][]float64, _ []int, _ [][]Row) [][][]float64 {
+	second := func(samples [][][]float64, _ []int, _ [][]Row) ([][][]float64, error) {
 		samples[0][0][0] = math.Inf(-1)
-		return samples
+		return samples, nil
 	}
 	agent.WithRand(rand.New(rand.NewPCG(1, 2)))
 	changed := agent.WithReward(first).WithRand(rand.New(rand.NewPCG(1, 2)))
@@ -1173,7 +1410,7 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		{"agent-lipschitz-nig", "contextual", "share one learner"},
 		{"agent-normal", "lipschitz", "has its own learner"},
 		{"agent-lipschitz-nig", "without a featurizer", "no arm featurizer"},
-		{"agent-contextual-normal", "agent", "without contexts: arm 2"},
+		{"agent-contextual-normal", "agent", "use LoadContextualAgent: the row of context 0 for arm 2 has"},
 		{"agent-normal", "contextual", ""},
 	} {
 		err := loaders[c.loader](modelPath(c.file + ".safetensors"))
@@ -1188,7 +1425,7 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		"later serving": {"serving", `{"v": 1, "arms"`, `{"v": 3, "arms"`, "version 3"},
 		"arm missing":   {"serving", `"arms": [{"v": 1}, `, `"arms": [`, "3 arms and serving data for 2"},
 		"arms of text":  {"serving", `"arms": [`, `"arms": "all", "was": [`, "arms: json"},
-		"own draws":     {"serving", `"arms": [{"v": 1}, `, `"arms": [null, `, `arm "b": the learner or an arm`},
+		"own draws":     {"serving", `"arms": [{"v": 1}, `, `"arms": [null, `, `arm "b": the Python class of the learner or arm`},
 	} {
 		f := takeApart(t, "agent-gamma.safetensors")
 		f.replace(t, damage.part, damage.old, damage.new)

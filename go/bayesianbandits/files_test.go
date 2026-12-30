@@ -80,7 +80,7 @@ func TestDamagedFilesAreRefused(t *testing.T) {
 		"later data":        {"nig", func(t *testing.T, f *openFile) { f.replace(t, "serving", `"v": 1`, `"v": 2`) }, "version 2"},
 		"later family":      {"nig", func(t *testing.T, f *openFile) { f.replace(t, "state", `"gaussian"`, `"beta"`) }, "does not know"},
 		"agent":             {"nig", func(t *testing.T, f *openFile) { f.metadata["state"] = `{"v": 1, "arms": []}` }, "holds an agent"},
-		"own draws":         {"clipped", func(t *testing.T, f *openFile) {}, "its own way"},
+		"own draws":         {"clipped", func(t *testing.T, f *openFile) {}, "a way of its own"},
 		"unknown link":      {"log", func(t *testing.T, f *openFile) { f.replace(t, "serving", `"log"`, `"probit"`) }, "probit"},
 		"negative width":    {"nig", func(t *testing.T, f *openFile) { f.replace(t, "serving", `"width": 12`, `"width": -12`) }, "width"},
 		"narrow":            {"nig", func(t *testing.T, f *openFile) { f.replace(t, "serving", `"width": 12`, `"width": 6`) }, "out of range"},

@@ -18,11 +18,11 @@
 //
 // Agents, learners and policies never change, so any number of goroutines can
 // share them. To take a new file, load it and replace the pointer to the agent.
+// What a pull returns is the caller's to keep and change.
 //
 // Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
-// Policy chooses arms from them. The README has whole programs, and the answers
-// in the repository's conformance folder hold both languages to the same
-// behaviour.
+// Policy chooses arms from them. The README has a whole program, and the answers in
+// the repository's conformance folder hold both languages to the same behaviour.
 package bayesianbandits
 
 import (
@@ -44,7 +44,9 @@ type DrawFunc func(size int) ([][][]float64, error)
 // math/rand/v2 itself.
 //
 // An agent can hand over the contexts of a pull a few at a time, one call after
-// another. The draws are gone once a method returns.
+// another. The draws are gone once a method returns, but the agent keeps what it
+// returned, so make new tables each time. Goroutines that share an agent call its
+// policy at the same time.
 //
 // A policy of your own needs both Select methods, also if it embeds one of
 // these: otherwise the probabilities are those of the embedded policy's choices.
@@ -63,8 +65,10 @@ type Policy interface {
 	SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error)
 }
 
-// drawCells caps the draws held at once, in numbers, if they can be split: 512 KiB.
-const drawCells = 1 << 16
+// drawCells caps the rewards held at once if they can be split: 512 KiB. Many
+// arms and contexts need more, since fewer than fewestDraws draws at a time would
+// be slow, and so do the classes of a Dirichlet model.
+const drawCells, fewestDraws = 1 << 16, 16
 
 // A decider is a policy that settles one context at a time, from
 // draws[arm][draw].

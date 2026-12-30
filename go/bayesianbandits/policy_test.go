@@ -150,6 +150,11 @@ func TestContexts(t *testing.T) {
 		out := make([][][]float64, arms)
 		for arm := range out {
 			out[arm] = normalDraws(contexts, size, rng)
+			if arm < contexts { // each context has a best arm of its own
+				for i := range out[arm][arm] {
+					out[arm][arm][i] += 3
+				}
+			}
 		}
 		return out
 	}
@@ -389,10 +394,15 @@ func TestBadInput(t *testing.T) {
 		draw    DrawFunc
 		says    string
 	}{
-		"no arms":          {exp3a, nil, 0, nil, "no draws"},
-		"no contexts":      {exp3a, [][][]float64{{}, {}}, 0, nil, "no draws"},
-		"no draws":         {exp3a, alone([][]float64{{}, {}}), 0, nil, "no draws"},
-		"uneven draws":     {exp3a, alone([][]float64{{1, 2}, {1}}), 0, nil, "arm 1 has 1 draws, arm 0 has 2"},
+		"no arms":              {exp3a, nil, 0, nil, "no draws"},
+		"no contexts":          {exp3a, [][][]float64{{}, {}}, 0, nil, "no draws"},
+		"no draws":             {exp3a, alone([][]float64{{}, {}}), 0, nil, "no draws"},
+		"uneven draws":         {exp3a, alone([][]float64{{1, 2}, {1}}), 0, nil, "arm 1 has 1 draws, arm 0 has 2"},
+		"later arm longer":     {exp3a, alone([][]float64{{1}, {1, 2}}), 0, nil, "arm 1 has 2 draws, arm 0 has 1"},
+		"later context uneven": {exp3a, [][][]float64{{{1, 2}, {1, 2}}, {{1, 2}, {1}}}, 0, nil, "arm 1 has 1 draws, arm 0 has 2"},
+		"new draws uneven later": {thompson, [][][]float64{{{1}, {1}}, {{2}, {2}}}, 0, func(n int) ([][][]float64, error) {
+			return [][][]float64{newTable(2, n), {make([]float64, n), {1}}}, nil
+		}, "arm 1 has 1 draws"},
 		"uneven contexts":  {exp3a, [][][]float64{{{1}}, {{1}, {2}}}, 0, nil, "arm 1 has draws for 2 contexts, arm 0 for 1"},
 		"negative topK":    {exp3a, alone([][]float64{{1, 2}}), -1, nil, "topK must be"},
 		"no draw":          {thompson, two, 0, nil, "needs draw"},

@@ -215,24 +215,37 @@ type entry struct {
 	value float64
 }
 
-func (g *gaussian) at(rows []Row) (law, error) {
-	l := &gaussianLaw{g: g, mean: make([]float64, len(rows)), ends: make([]int, len(rows))}
-	total := 0
+func (g *gaussian) check(rows []Row) *badRow {
 	width := g.width // of rows with every feature
 	for r, row := range rows {
-		total += len(row.Values)
 		if row.Features != nil {
 			continue
 		}
 		if len(row.Values) == 0 {
-			return nil, fmt.Errorf("row %d is empty: for a row of zeros, make Features empty but not nil", r)
+			return bad(r, "is empty: for a row of zeros, make Features empty but not nil")
 		}
 		if width < 0 {
 			width = len(row.Values)
 		}
 		if len(row.Values) != width {
-			return nil, fmt.Errorf("row %d has %d features, not %d", r, len(row.Values), width)
+			return bad(r, "has %d features, not %d", len(row.Values), width)
 		}
+	}
+	for r, row := range rows {
+		for _, feature := range row.Features {
+			if feature < 0 || width >= 0 && feature >= width {
+				return bad(r, "has feature %d, which the model does not", feature)
+			}
+		}
+	}
+	return nil
+}
+
+func (g *gaussian) at(rows []Row) law {
+	l := &gaussianLaw{g: g, mean: make([]float64, len(rows)), ends: make([]int, len(rows))}
+	total := 0
+	for _, row := range rows {
+		total += len(row.Values)
 	}
 	l.entries = make([]entry, 0, total)
 	type place struct {
@@ -248,9 +261,6 @@ func (g *gaussian) at(rows []Row) (law, error) {
 			feature := i
 			if row.Features != nil {
 				feature = row.Features[i]
-			}
-			if feature < 0 || width >= 0 && feature >= width {
-				return nil, fmt.Errorf("row %d has feature %d, which the model does not", r, feature)
 			}
 			if i == len(before) {
 				before = append(before, place{feature: -1})
@@ -284,7 +294,7 @@ func (g *gaussian) at(rows []Row) (law, error) {
 			}
 		}
 	}
-	return l, nil
+	return l
 }
 
 // order sorts every row and adds up a feature it has twice, so that rows that
@@ -352,30 +362,53 @@ func (l *gaussianLaw) fill(out [][]float64, size int, chance variates) {
 	}
 }
 
-// normalCost is about how many additions take as long as one normal.
-const normalCost = 16
+// About how many additions take as long as one normal, and as one gamma variate
+// or chi-square.
+const normalCost, gammaCost = 16, 60
 
 // rootPays is whether to make the root for size more draws. That takes a solve
 // for each row or feature and a fold, which the draws should make up for: these
 // and as many again, since more tend to follow. A draw without the root is a
 // solve too, and can still be the cheaper one with many rows.
 func (l *gaussianLaw) rootPays(s *solver, size int) bool {
+	solves := len(l.mean)
+	if l.fewFeatures() {
+		solves = len(l.known)
+	}
+	if l.drawn += size; l.drawn < solves {
+		return false
+	}
+	without, with, making := l.work(s)
+	return with <= without && 2*l.drawn*without >= making
+}
+
+func (l *gaussianLaw) cost(size int) int {
+	s := solvers.Get().(*solver)
+	defer solvers.Put(s)
+	s.reach(l.g, l.known)
+	without, with, making := l.work(s)
+	noise := 0
+	if l.g.a != 0 {
+		noise = gammaCost
+	}
+	return min(size*without, size*with+making) + size*noise
+}
+
+// work estimates a draw without and with the root, and making that.
+func (l *gaussianLaw) work(s *solver) (without, with, making int) {
 	solves, normals, numbers := len(l.mean), len(l.mean), len(l.mean)*len(l.mean)/2
 	if l.fewFeatures() {
 		solves, normals = len(l.known), len(l.known)+l.others
 		numbers = len(l.mean) * normals
 	}
-	if l.drawn += size; l.drawn < solves {
-		return false
-	}
 	solve, weights := 0, len(s.reached)+l.others
 	for _, j := range s.reached {
 		solve += l.g.first[j+1] - l.g.first[j]
 	}
-	without := solve + len(l.entries) + normalCost*weights
-	with := numbers*2/3 + normalCost*normals // four numbers at a time
+	without = solve + len(l.entries) + normalCost*weights
+	with = numbers*2/3 + normalCost*normals // four numbers at a time
 	fold := solves * solves * weights * 3 / 2
-	return with <= without && 2*l.drawn*without >= solves*solve+fold
+	return without, with, solves*solve + fold
 }
 
 // invert turns scores into rewards.

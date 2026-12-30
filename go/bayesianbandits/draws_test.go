@@ -125,10 +125,7 @@ func TestDrawCases(t *testing.T) {
 				t.Errorf("classes %v, want %v", learner.Classes(), c.Expect.Classes)
 			}
 			for _, sparse := range []bool{true, false} {
-				p, err := learner.at(c.rows(sparse))
-				if err != nil {
-					t.Fatal(err)
-				}
+				p := learner.at(c.rows(sparse))
 				if l, ok := p.law.(*gaussianLaw); ok {
 					compareResponse(t, c, l)
 				} else {
@@ -150,10 +147,7 @@ func TestDrawCases(t *testing.T) {
 					rows = append(rows, c.rows(len(some)%2 == 0)[r])
 				}
 				if len(rows) > 0 {
-					p, err := learner.at(rows)
-					if err != nil {
-						t.Fatal(err)
-					}
+					p := learner.at(rows)
 					l := p.law.(*gaussianLaw)
 					compareLaw(t, c, some, "weights", fromWeights(l))
 					compareLaw(t, c, some, "root", fromRoot(l))
@@ -273,10 +267,7 @@ func TestEveryDrawHasItsOwnNoise(t *testing.T) {
 	const draws = 2*batch + 40
 	for _, id := range []string{"draws-nig-few", "draws-nig-many"} {
 		c, learner := findCase(t, id)
-		p, err := learner.at(c.rows(true))
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := learner.at(c.rows(true))
 		l := p.law.(*gaussianLaw)
 		for route, fill := range map[string]fill{"weights": fromWeights(l), "root": fromRoot(l)} {
 			out := newTable(len(c.Rows), draws)
@@ -299,10 +290,7 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 	const draws = 100_000
 	for _, id := range []string{"draws-nig-few", "draws-nig-many"} {
 		c, learner := findCase(t, id)
-		p, err := learner.at(c.rows(true))
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := learner.at(c.rows(true))
 		chance := from(rand.New(rand.NewPCG(1, 2)))
 		single := newTable(len(c.Rows), draws)
 		for d := range draws {
@@ -399,10 +387,7 @@ func TestRootIsMadeWhenItPays(t *testing.T) {
 				rows[i].Values = append(rows[i].Values, float64(1+i*j%7))
 			}
 		}
-		p, err := c.learner.at(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := c.learner.at(rows)
 		after := 0
 		for d := 1; d <= 200 && after == 0; d++ {
 			p.sample(1, from(nil))
@@ -418,10 +403,7 @@ func TestRootIsMadeWhenItPays(t *testing.T) {
 
 func TestOneDrawTakesOneSolve(t *testing.T) {
 	c, learner := findCase(t, "draws-nig-few")
-	p, err := learner.at(c.rows(true))
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := learner.at(c.rows(true))
 	for _, size := range []int{1, 100} {
 		p.sample(size, from(nil))
 		if reduced := p.law.(*gaussianLaw).root != nil; reduced != (size > 1) {
@@ -434,9 +416,7 @@ func TestOneDrawTakesOneSolve(t *testing.T) {
 		rows[i] = Row{Values: make([]float64, 30)}
 		rows[i].Values[i], rows[i].Values[i+1] = 1, 1
 	}
-	if p, err = independent(t).at(rows); err != nil {
-		t.Fatal(err)
-	}
+	p = independent(t).at(rows)
 	p.sample(1, from(nil))
 	if p.law.(*gaussianLaw).root != nil {
 		t.Error("made a root for one draw")
@@ -452,10 +432,7 @@ func TestWeightsTakeLittleMemory(t *testing.T) {
 			rows[i].Values = append(rows[i].Values, 1)
 		}
 	}
-	p, err := independent(t).at(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := independent(t).at(rows)
 	chance := &longest{known: &known{t: t}}
 	out := newTable(200, 199)
 	p.law.fill(out, 199, chance)
@@ -551,10 +528,7 @@ func independent(t testing.TB) *Learner {
 
 // unitDraws gives each row a column of a root of the covariance in each draw.
 func unitDraws(t *testing.T, learner *Learner, rows []Row, root bool) [][]float64 {
-	p, err := learner.at(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := learner.at(rows)
 	l := p.law.(*gaussianLaw)
 	if root {
 		out := newTable(len(rows), batch) // in one batch, more than there are rows
@@ -671,10 +645,7 @@ func TestNoiseStaysFinite(t *testing.T) {
 	c, learner := findCase(t, "draws-nig-few")
 	rows := append(c.rows(true), Row{Features: []int{}})
 	for _, size := range []int{1, 200} {
-		p, err := learner.at(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := learner.at(rows)
 		out := newTable(len(rows), size)
 		p.law.fill(out, size, noNoise{&counting{}})
 		for r, row := range out {
@@ -697,10 +668,7 @@ func TestSampleIsWhole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := learner.at(c.rows(true))
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := learner.at(c.rows(true))
 		classes := max(1, len(learner.Classes()))
 		want := newTable(size, len(c.Rows)*classes)
 		for r, row := range p.sample(size, from(rand.New(rand.NewPCG(1, 2)))) {
@@ -712,6 +680,35 @@ func TestSampleIsWhole(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: drew %v, want %v", id, got, want)
 		}
+	}
+}
+
+// TestSampleInBlocks has more draws than are turned round at a time.
+func TestSampleInBlocks(t *testing.T) {
+	c, learner := findCase(t, "draws-dirichlet-all")
+	rows, size := c.rows(true), drawCells
+	draws, err := learner.WithRand(rand.New(rand.NewPCG(5, 6))).Sample(rows, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, classes := map[float64]bool{}, len(learner.Classes())
+	for draw, row := range draws {
+		if len(row) != len(rows)*classes || seen[row[0]] {
+			t.Fatalf("draw %d of %d has %d numbers, or is an earlier one", draw, size, len(row))
+		}
+		seen[row[0]] = true
+		for r := range rows {
+			total := 0.0
+			for _, x := range row[r*classes:][:classes] {
+				total += x
+			}
+			if math.Abs(total-1) > 1e-9 {
+				t.Fatalf("draw %d of row %d adds up to %v", draw, r, total)
+			}
+		}
+	}
+	if len(draws) != size {
+		t.Errorf("%d draws, want %d", len(draws), size)
 	}
 }
 
@@ -772,6 +769,9 @@ func TestBadRows(t *testing.T) {
 		"no rows":                 {normal, nil},
 		"uneven":                  {normal, []Row{{[]int{1, 2}, []float64{1}}}},
 		"NaN":                     {normal, []Row{{[]int{1}, []float64{math.NaN()}}}},
+		"NaN in a later row":      {normal, []Row{{[]int{1}, []float64{1}}, {[]int{1}, []float64{math.NaN()}}}},
+		"later row uneven":        {normal, []Row{{[]int{1}, []float64{1}}, {[]int{1, 2}, []float64{1}}}},
+		"later group unknown":     {gamma, []Row{{nil, []float64{1}}, {nil, []float64{1, 2}}}},
 		"infinite":                {gamma, []Row{{nil, []float64{math.Inf(1)}}}},
 		"feature past the end":    {normal, []Row{{[]int{12}, []float64{0}}}},
 		"negative feature":        {unfitted, []Row{{[]int{-1}, []float64{1}}}},

@@ -13,15 +13,15 @@ import (
 // A Row is a row of X, the matrix that Python's learner is given, after any
 // pipeline steps. Values[i] is in column Features[i], counted from 0, and
 // columns not listed are zero: for a row of zeros, Features is empty but not
-// nil. With Features nil, Values holds every column. Many rows take less time
-// when they list features in one order.
+// nil. One listed twice adds up. With Features nil, Values holds every column.
+// Many rows take less time when they list features in one order.
 type Row struct {
 	Features []int
 	Values   []float64
 }
 
 // A Learner is a model Python trained, ready to draw from. It never changes, so
-// requests can share one.
+// any number of goroutines can share one.
 type Learner struct {
 	model   model
 	classes []any
@@ -30,7 +30,8 @@ type Learner struct {
 }
 
 // WithRand is this learner with its own source of random numbers, so that a test
-// can repeat its draws. It is for one goroutine at a time, unlike others.
+// can repeat its draws. It is for one goroutine at a time, unlike others. For
+// nil the numbers are Go's own again.
 func (l *Learner) WithRand(rng *rand.Rand) *Learner {
 	next := *l
 	next.rng = rng
@@ -38,19 +39,35 @@ func (l *Learner) WithRand(rng *rand.Rand) *Learner {
 }
 
 type model interface {
-	// at works out how the rows' rewards are distributed.
-	at(rows []Row) (law, error)
+	// check finds a row the model cannot take, or that does not go with the
+	// others.
+	check(rows []Row) *badRow
+	// at works out how the rewards of rows, some that passed check together,
+	// are distributed.
+	at(rows []Row) law
+}
+
+type badRow struct {
+	row  int
+	what string // such as "has 3 features, not 4"
+}
+
+func bad(row int, format string, args ...any) *badRow {
+	return &badRow{row, fmt.Sprintf(format, args...)}
 }
 
 type law interface {
 	// fill makes size draws, out[row][draw], or for a Dirichlet model
 	// out[row][draw*classes+class].
 	fill(out [][]float64, size int, chance variates)
+	// cost estimates how long size draws take, in additions.
+	cost(size int) int
 }
 
 // LoadLearner reads a model that Python wrote with save_state(learner, path).
 // It reads only the arrays that drawing needs, and refuses a learner whose
-// Python class draws in its own way.
+// Python class draws in its own way. Pipeline steps are not in the file: Sample
+// takes the rows they make.
 func LoadLearner(path string) (*Learner, error) {
 	return load(path, newLearner)
 }
@@ -84,7 +101,7 @@ func read[M any](r io.ReaderAt, size int64, build builder[M]) (*M, error) {
 		return nil, errors.New("not written by save_state")
 	}
 	if v := file.metadata["version"]; v != "1" {
-		return nil, fmt.Errorf("file version %q, and this release reads version 1", v)
+		return nil, fmt.Errorf("file version %q, and this release of the Go module reads version 1", v)
 	}
 	if file.metadata["serving"] == "" {
 		return nil, errors.New("holds only a state_dict, so save it again with the current Python release")
@@ -100,7 +117,7 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 		return nil, fmt.Errorf("state: %w", err)
 	}
 	if kind.Family == "" {
-		return nil, errors.New("holds an agent, not one learner, so load it as one")
+		return nil, errors.New("holds an agent, not one learner, so use the function that loads that agent")
 	}
 	var block *struct {
 		V     int
@@ -110,10 +127,10 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 		return nil, fmt.Errorf("serving data: %w", err)
 	}
 	if block == nil {
-		return nil, errors.New("the learner or an arm has a Python class that does this in its own way, so only Python can")
+		return nil, errors.New("the Python class of the learner or arm draws in a way of its own, so only Python can")
 	}
 	if block.V != 1 {
-		return nil, fmt.Errorf("serving data version %d, and this release reads version 1", block.V)
+		return nil, fmt.Errorf("serving data version %d, and this release of the Go module reads version 1", block.V)
 	}
 	out := &Learner{steps: block.Steps}
 	var err error
@@ -148,38 +165,51 @@ func (l *Learner) Sample(rows []Row, size int) ([][]float64, error) {
 	if size < 1 {
 		return nil, fmt.Errorf("bayesianbandits: size must be positive, got %d", size)
 	}
-	p, err := l.at(rows)
-	if err != nil {
-		return nil, fmt.Errorf("bayesianbandits: %w", err)
+	if len(rows) == 0 {
+		return nil, errors.New("bayesianbandits: no rows to draw for")
 	}
-	out := newTable(size, p.rows*p.outputs)
-	for r, draws := range p.sample(size, from(l.rng)) {
-		for i, x := range draws {
-			out[i/p.outputs][r*p.outputs+i%p.outputs] = x
+	if bad := l.check(rows); bad != nil {
+		return nil, fmt.Errorf("bayesianbandits: row %d %s", bad.row, bad.what)
+	}
+	p := l.at(rows)
+	out, k := newTable(size, p.rows*p.outputs), p.outputs
+	// a model fills one row after the other, so turn some draws round at a time
+	block := min(size, max(fewestDraws, drawCells/(p.rows*k)))
+	table, chance := newTable(p.rows, block*k), from(l.rng)
+	for first := 0; first < size; first += block {
+		some := out[first:min(first+block, size)]
+		for r := range table {
+			table[r] = table[r][:len(some)*k]
+		}
+		p.law.fill(table, len(some), chance)
+		for r, draws := range table {
+			for d, row := range some {
+				copy(row[r*k:], draws[d*k:(d+1)*k])
+			}
 		}
 	}
 	return out, nil
 }
 
-func (l *Learner) at(rows []Row) (*posterior, error) {
-	if len(rows) == 0 {
-		return nil, errors.New("no rows to draw for")
-	}
+func (l *Learner) check(rows []Row) *badRow {
 	for i, row := range rows {
 		if row.Features != nil && len(row.Features) != len(row.Values) {
-			return nil, fmt.Errorf("row %d has %d features and %d values", i, len(row.Features), len(row.Values))
+			return bad(i, "has %d features and %d values", len(row.Features), len(row.Values))
 		}
-		for _, x := range row.Values {
+		for j, x := range row.Values {
 			if math.IsNaN(x) || math.IsInf(x, 0) {
-				return nil, fmt.Errorf("row %d holds %v", i, x)
+				if row.Features != nil {
+					j = row.Features[j]
+				}
+				return bad(i, "has %v for feature %d", x, j)
 			}
 		}
 	}
-	law, err := l.model.at(rows)
-	if err != nil {
-		return nil, err
-	}
-	return &posterior{law, len(rows), max(len(l.classes), 1)}, nil
+	return l.model.check(rows)
+}
+
+func (l *Learner) at(rows []Row) *posterior {
+	return &posterior{l.model.at(rows), len(rows), max(len(l.classes), 1)}
 }
 
 // A posterior is how some rows' expected rewards are distributed. It is worked

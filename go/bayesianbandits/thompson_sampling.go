@@ -65,7 +65,7 @@ func (p *ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *ran
 		wins[i] = newTable(slots, arms)
 		addPicks(wins[i], slate, 1)
 	}
-	batch := min(p.propensitySamples, max(1, drawCells/(arms*contexts)))
+	batch := min(p.propensitySamples, max(fewestDraws, drawCells/(arms*contexts)))
 	counter := newWinCounter(slots)
 	for left := p.propensitySamples; left > 0; left -= batch {
 		size := min(batch, left)

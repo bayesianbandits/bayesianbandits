@@ -175,17 +175,26 @@ func checkPositive(parameters ...float64) error {
 }
 
 // find is each row's parameters.
-func (m *grouped) find(rows []Row) ([][]float64, error) {
-	out := make([][]float64, len(rows))
+func (m *grouped) check(rows []Row) *badRow {
 	for i, row := range rows {
 		if row.Features == nil && len(row.Values) != 1 {
-			return nil, fmt.Errorf("row %d has %d features, and this model has 1", i, len(row.Values))
+			return bad(i, "has %d features, and the model has 1", len(row.Values))
 		}
-		group := 0.0
-		for j, x := range row.Values {
-			if row.Features != nil && row.Features[j] != 0 {
-				return nil, fmt.Errorf("row %d has feature %d, and this model has only feature 0", i, row.Features[j])
+		for _, feature := range row.Features {
+			if feature != 0 {
+				return bad(i, "has feature %d, and the model has only feature 0", feature)
 			}
+		}
+	}
+	return nil
+}
+
+// find is the parameters of each row's group.
+func (m *grouped) find(rows []Row) [][]float64 {
+	out := make([][]float64, len(rows))
+	for i, row := range rows {
+		group := 0.0
+		for _, x := range row.Values {
 			group += x
 		}
 		var seen bool
@@ -193,20 +202,15 @@ func (m *grouped) find(rows []Row) ([][]float64, error) {
 			out[i] = m.prior
 		}
 	}
-	return out, nil
+	return out
 }
 
-func (m *gammaModel) at(rows []Row) (law, error) {
-	found, err := m.find(rows)
-	return gammaLaw(found), err
-}
-
-func (m *dirichletModel) at(rows []Row) (law, error) {
-	found, err := m.find(rows)
-	return dirichletLaw(found), err
-}
+func (m *gammaModel) at(rows []Row) law     { return gammaLaw(m.find(rows)) }
+func (m *dirichletModel) at(rows []Row) law { return dirichletLaw(m.find(rows)) }
 
 type gammaLaw [][]float64
+
+func (l gammaLaw) cost(size int) int { return size * gammaCost * len(l) }
 
 func (l gammaLaw) fill(out [][]float64, size int, chance variates) {
 	for i, p := range l {
@@ -217,6 +221,8 @@ func (l gammaLaw) fill(out [][]float64, size int, chance variates) {
 }
 
 type dirichletLaw [][]float64
+
+func (l dirichletLaw) cost(size int) int { return size * gammaCost * len(l) * len(l[0]) }
 
 func (l dirichletLaw) fill(out [][]float64, size int, chance variates) {
 	for i, concentration := range l {

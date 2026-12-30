@@ -42,7 +42,7 @@ func ExampleReward_classes() {
 	if err != nil {
 		panic(err)
 	}
-	bought := func(samples [][][]float64, arms []int, _ []bayesianbandits.Row) [][][]float64 {
+	bought := func(samples [][][]float64, arms []int, _ []bayesianbandits.Row) ([][][]float64, error) {
 		for i, arm := range arms {
 			classes := agent.Learner(arm).Classes()
 			for context, row := range samples[i] {
@@ -57,7 +57,7 @@ func ExampleReward_classes() {
 				samples[i][context] = row[:draws]
 			}
 		}
-		return samples
+		return samples, nil
 	}
 	rng := rand.New(rand.NewPCG(1, 2)) // for the same output every time
 	arms, probabilities, err := agent.WithReward(bought).WithRand(rng).PullWithProbabilities()
@@ -83,7 +83,7 @@ func ExampleLipschitzContextualAgent() {
 		}
 		return rows, nil
 	}
-	revenue := func(samples [][][]float64, prices []float64, customers []customer) [][][]float64 {
+	revenue := func(samples [][][]float64, prices []float64, customers []customer) ([][][]float64, error) {
 		for i, price := range prices {
 			for j, customer := range customers {
 				for draw := range samples[i][j] {
@@ -93,7 +93,7 @@ func ExampleLipschitzContextualAgent() {
 				}
 			}
 		}
-		return samples
+		return samples, nil
 	}
 	agent, err := bayesianbandits.LoadLipschitzContextualAgent("../../conformance/models/agent-lipschitz-gamma.safetensors", policy, features)
 	if err != nil {
