@@ -1394,6 +1394,7 @@ class EmpiricalBayesDirichletClassifier(DirichletClassifier):
                 tol=self.eb_tol,
             )
 
+            self.alphas = dict(self.alphas)  # the caller's dict stays as it was
             for idx, cls_key in enumerate(self.classes_):
                 self.alphas[cls_key] = float(new_prior[idx])
 
@@ -1459,6 +1460,7 @@ class EmpiricalBayesDirichletClassifier(DirichletClassifier):
 
             # Update prior_ and alphas dict
             self.prior_ = new_prior
+            self.alphas = dict(self.alphas)  # the caller's dict stays as it was
             for idx, cls_key in enumerate(self.classes_):
                 self.alphas[cls_key] = float(new_prior[idx])
 
