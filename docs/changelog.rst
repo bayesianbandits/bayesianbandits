@@ -10,7 +10,7 @@ Unreleased
   :func:`~bayesianbandits.load_state` write a model's ``state_dict`` to a
   safetensors file and read it back, with the new ``safetensors`` extra.
   The file also holds what a program in another language needs to draw
-  from the model. See :doc:`/howto/production` (#333)
+  from the model. See :doc:`/howto/production` (#333, #342)
 
 **Bug fixes**
 
@@ -21,6 +21,10 @@ Unreleased
   once. Under ``ThompsonSampling`` a large batch was featurized again in
   pieces, which gave wrong probabilities for an ``arm_featurizer`` whose
   output for one context depends on the others (#338)
+- ``ThompsonSampling``, ``UpperConfidenceBound`` and ``EpsilonGreedy`` no
+  longer pull an arm whose score overflowed to NaN; it ranks last, as in a
+  ``top_k`` slate. ``EXP3A`` no longer returns NaN probabilities when an
+  arm's mean is NaN or infinite (#341)
 
 1.6.0 (2026-12-20)
 ------------------
