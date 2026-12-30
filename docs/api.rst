@@ -147,8 +147,8 @@ State Files
 -----------
 
 ``state_dict`` on any agent, estimator or pipeline returns what it has
-learned as plain data. These write that to a safetensors file and read it
-back, with ``pip install bayesianbandits[safetensors]``. See
+learned as plain data. These write a model's to a safetensors file and
+read it back, with ``pip install bayesianbandits[safetensors]``. See
 :doc:`howto/production`.
 
 .. autosummary::

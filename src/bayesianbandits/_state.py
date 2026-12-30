@@ -164,6 +164,24 @@ def load_keys(value: Any, where: str) -> List[Any]:
     return keys
 
 
+def index_dtype(largest: int) -> Any:
+    """int32 where every index up to ``largest`` fits, else int64."""
+    return np.int32 if largest <= _INT32_MAX else np.int64
+
+
+def csc_state(csc: csc_array) -> Dict[str, Any]:
+    """The sorted ``data``, ``indices``, ``indptr`` and ``shape`` of ``csc``."""
+    csc = csc.sorted_indices()
+    shape = [int(n) for n in cast("tuple[int, int]", csc.shape)]
+    index = index_dtype(max(csc.nnz, *shape))
+    return {
+        "data": csc.data.astype(np.float64),
+        "indices": csc.indices.astype(index),
+        "indptr": csc.indptr.astype(index),
+        "shape": shape,
+    }
+
+
 def precision_state(precision: Any) -> Any:
     """A precision in canonical form. A dense one is a symmetric array:
     the estimators keep only its upper triangle current, so that is
@@ -174,15 +192,7 @@ def precision_state(precision: Any) -> Any:
     if not issparse(precision):
         upper = np.triu(np.asarray(precision, dtype=np.float64))
         return upper + np.triu(upper, 1).T
-    csc = csc_array(precision).sorted_indices()
-    fits = max(csc.nnz, *cast("tuple[int, int]", csc.shape)) <= _INT32_MAX
-    index = np.int32 if fits else np.int64
-    return {
-        "data": csc.data.astype(np.float64),
-        "indices": csc.indices.astype(index),
-        "indptr": csc.indptr.astype(index),
-        "shape": [int(n) for n in cast("tuple[int, int]", csc.shape)],
-    }
+    return csc_state(csc_array(precision))
 
 
 def load_precision(value: Any, sparse: bool, where: str) -> Any:

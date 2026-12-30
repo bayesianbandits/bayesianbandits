@@ -7,9 +7,10 @@ Unreleased
 **New features**
 
 - :func:`~bayesianbandits.save_state` and
-  :func:`~bayesianbandits.load_state` write a ``state_dict`` to a
+  :func:`~bayesianbandits.load_state` write a model's ``state_dict`` to a
   safetensors file and read it back, with the new ``safetensors`` extra.
-  See :doc:`/howto/production` (#333)
+  The file also holds what a program in another language needs to draw
+  from the model. See :doc:`/howto/production` (#333)
 
 **Bug fixes**
 

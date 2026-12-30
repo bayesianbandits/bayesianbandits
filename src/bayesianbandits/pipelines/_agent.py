@@ -242,6 +242,9 @@ class AgentPipeline(MemoryUsageMixin, Generic[ContextType, TokenType]):
         """
         return self._agent.state_dict()
 
+    def _serving_state(self) -> Dict[str, Any]:
+        return self._agent._serving_state()
+
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict` into the wrapped agent."""
         self._agent.load_state_dict(state)

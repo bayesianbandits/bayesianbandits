@@ -94,6 +94,7 @@ from ._arm_featurizer import ArmFeaturizer
 from ._blas_helpers import draw_contiguous
 from ._draw_kind import DrawKind
 from ._memory import MemoryUsageMixin
+from ._serving import SERVING_VERSION, serving_state
 from ._state import (
     check_block,
     check_tokens,
@@ -797,6 +798,12 @@ class ContextualAgent(MemoryUsageMixin, Generic[ContextType, TokenType]):
             rng=self.rng.bit_generator.state,
         )
 
+    def _serving_state(self) -> Dict[str, Any]:
+        """Each arm's block, in the order of the state's ``arms``."""
+        return versioned(
+            SERVING_VERSION, arms=[serving_state(arm.learner) for arm in self.arms]
+        )
+
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict`.
 
@@ -1165,6 +1172,9 @@ class Agent(MemoryUsageMixin, Generic[TokenType]):
         """Return the agent's learned state as plain data; see
         :meth:`ContextualAgent.state_dict`."""
         return self._inner.state_dict()
+
+    def _serving_state(self) -> Dict[str, Any]:
+        return self._inner._serving_state()
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict`; see
@@ -1972,6 +1982,10 @@ class LipschitzContextualAgent(MemoryUsageMixin, Generic[TokenType]):
             arm_to_update=_queued_state(self.arm_to_update, self.arms),
             rng=self.rng.bit_generator.state,
         )
+
+    def _serving_state(self) -> Dict[str, Any]:
+        """The shared learner's block."""
+        return versioned(SERVING_VERSION, learner=serving_state(self.learner))
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict`.

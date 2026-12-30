@@ -27,7 +27,12 @@ from scipy.stats import (
     dirichlet,
     gamma,
 )
-from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin  # type: ignore
+from sklearn.base import (  # type: ignore
+    BaseEstimator,
+    ClassifierMixin,
+    RegressorMixin,
+    clone,
+)
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.utils.validation import (
     NotFittedError,
@@ -69,6 +74,7 @@ from ._gaussian import (
 )
 from ._memory import MemoryUsageMixin
 from ._np_utils import groupby_array, validated_sample_weight
+from ._serving import SERVING_VERSION, gaussian_block
 from ._sparse_bayesian_linear_regression import (
     DenseFactor,
     PrecisionFactor,
@@ -641,6 +647,10 @@ class DirichletClassifier(
         """Hyperparameters are configuration, kept as built; empirical
         Bayes tunes them and takes them from the state."""
 
+    def _serving_state(self) -> Dict[str, Any]:
+        """Its prior and posterior in the state are all that drawing needs."""
+        return versioned(SERVING_VERSION)
+
     def _report_state(self) -> Optional[Dict[str, Any]]:
         """What empirical Bayes reports of its tuning; nothing here."""
         return None
@@ -1121,6 +1131,10 @@ class GammaRegressor(_LiveRngMixin, MemoryUsageMixin, BaseEstimator, RegressorMi
     def _write_prior(self, alpha: float, beta: float) -> None:
         """Hyperparameters are configuration, kept as built; empirical
         Bayes tunes them and takes them from the state."""
+
+    def _serving_state(self) -> Dict[str, Any]:
+        """Its prior and posterior in the state are all that drawing needs."""
+        return versioned(SERVING_VERSION)
 
     def _report_state(self) -> Optional[Dict[str, Any]]:
         """What empirical Bayes reports of its tuning; nothing here."""
@@ -2333,6 +2347,28 @@ class _BayesianLinearModel(_LiveRngMixin, MemoryUsageMixin, BaseEstimator):
         self._write_noise(restored["noise"])
         self._write_eb(restored["eb"], restored["prior_weight"])
 
+    def _serving_state(self) -> Dict[str, Any]:
+        """What drawing needs, for :func:`~bayesianbandits.save_state`."""
+        model: Any = self
+        width = self.__dict__.get("n_features_")
+        if width is None:  # the prior, which one feature shows if all share it
+            width = self._prior_width()
+            model = cast(Any, clone(self))
+            model._initialize_prior(np.empty((0, width or 1)))
+        return gaussian_block(
+            model._solved_mean(),
+            csc_array(
+                model.cov_inv_ if model.sparse else precision_state(model.cov_inv_),
+                dtype=np.float64,
+            ),
+            width=width,
+            link=getattr(self, "link", "identity"),
+        )
+
+    def _prior_width(self) -> Optional[int]:
+        """The number of features the prior is for, ``None`` for any."""
+        return None
+
     def _write_prior(self, tuned: Mapping[str, Optional[float]]) -> None:
         """Hyperparameters are configuration, kept as built; empirical
         Bayes tunes them and takes them from the state."""
@@ -3141,6 +3177,15 @@ scipy.sparse.csc_array
 
     def _noise_state(self) -> Optional[Dict[str, Any]]:
         return {"a": float(self.a_), "b": float(self.b_)}
+
+    def _serving_state(self) -> Dict[str, Any]:
+        fitted = "n_features_" in self.__dict__
+        a, b = (self.a_, self.b_) if fitted else (self.a, self.b)
+        return {**super()._serving_state(), "noise": {"a": float(a), "b": float(b)}}
+
+    def _prior_width(self) -> Optional[int]:
+        priors: List[Any] = [self.mu, self.lam]
+        return next((p.shape[0] for p in priors if not np.isscalar(p)), None)
 
     def _write_noise(self, noise: Optional[Mapping[str, Any]]) -> None:
         # Without a noise posterior in the state, a_ and b_ stay at the
