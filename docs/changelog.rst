@@ -29,6 +29,12 @@ Unreleased
   the ``alphas`` dictionary it was given, which changed the prior of every
   other model built from that dictionary (#344)
 
+**Infrastructure**
+
+- Test against scikit-learn 1.10.0 and Python 3.15, drop scikit-learn 1.6.1
+  and Python 3.10, which is past its end of life. The minimums are now
+  Python 3.11 and scikit-learn 1.7.2 (#346)
+
 1.6.0 (2026-12-20)
 ------------------
 
