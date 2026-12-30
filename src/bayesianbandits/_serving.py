@@ -50,12 +50,14 @@ from ._state import csc_state, index_dtype, versioned
 
 SERVING_VERSION = 1
 
-# a class that overrides one of these draws in its own way
+# a class or a model that overrides one of these draws in its own way
 _DRAWS = {"sample", "sample_marginal", "sample_reward_space"}
 
 
 def serving_state(model: Any) -> Optional[Dict[str, Any]]:
     """The serving block of a learner, or those of an agent's learners."""
+    if not _DRAWS.isdisjoint(getattr(model, "__dict__", ())):
+        return None
     for klass in type(model).__mro__:
         if "_serving_state" in vars(klass):
             state: Optional[Dict[str, Any]] = model._serving_state()

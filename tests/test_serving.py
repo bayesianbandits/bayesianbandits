@@ -275,7 +275,10 @@ def test_agents_have_a_block_for_each_learner(tmp_path):
             kind(1, learner=GammaRegressor(1, 1)),
         ]
         assert blocks(Agent(arms, ThompsonSampling()))["arms"] == [gamma, None]
-    for learner in _Clipped(1.0, 1.0), _Marginal(1, 1), _RewardSpace(1.0, 1.0):
+    patched: Any = GammaRegressor(1, 1)
+    patched.sample = lambda X, size=1: np.zeros((size, len(X)))
+    overriding = _Clipped(1.0, 1.0), _Marginal(1, 1), _RewardSpace(1.0, 1.0), patched
+    for learner in overriding:
         assert blocks(learner) is None
         assert blocks(LearnerPipeline(steps, learner)) is None
     assert blocks(LearnerPipeline([], GammaRegressor(1, 1))) == {"v": 1}

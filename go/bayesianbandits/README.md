@@ -33,7 +33,7 @@ articles, probabilities, err := agent.PullWithProbabilities(readers)
 slates, err := agent.PullTopK(readers, 3)
 ```
 
-As in Python, a pull takes a list of contexts and returns a list with an answer for each. The contexts of one pull share a draw of a linear model's weights, so `ThompsonSampling` picks the same arm for two that are the same. Gamma and Dirichlet models draw for each context, in both languages. Agents never change, so any number of goroutines can share one.
+As in Python, a pull takes a list of contexts and returns a list with an answer for each. The contexts of one pull share a draw of a linear model's weights, so `ThompsonSampling` picks the same arm for two that are the same. Gamma and Dirichlet models draw for each context, in both languages. Agents never change, so any number of goroutines can share one, except one that `WithRand` made for a test.
 
 | Python | Go |
 | --- | --- |

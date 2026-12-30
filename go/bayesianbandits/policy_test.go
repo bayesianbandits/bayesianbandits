@@ -105,7 +105,7 @@ func TestPicksFollowProbabilities(t *testing.T) {
 							got += c[slot][arm] / (workers * rounds)
 						}
 						// both sides of Thompson's comparison are counts
-						if error := math.Sqrt(2 * p * (1 - p) / (workers * rounds)); math.Abs(got-p) > 5*error+1e-4 {
+						if error := math.Sqrt(2 * p * (1 - p) / (workers * rounds)); !(math.Abs(got-p) <= 5*error+1e-4) {
 							t.Errorf("slot %d arm %d picked %.4f of the time, reported %.4f", slot, arm, got, p)
 						}
 					}
@@ -218,10 +218,10 @@ func TestRandomSlates(t *testing.T) {
 			if i == j {
 				even, weighted = 0, 0
 			}
-			if got := chosen[[2]int{i, j}]; math.Abs(got-even) > 0.005 {
+			if got := chosen[[2]int{i, j}]; !(math.Abs(got-even) <= 0.005) {
 				t.Errorf("chose %d then %d %.4f of the time, want %.4f", i, j, got, even)
 			}
-			if got := drawn[[2]int{i, j}]; math.Abs(got-weighted) > 0.0075 {
+			if got := drawn[[2]int{i, j}]; !(math.Abs(got-weighted) <= 0.0075) {
 				t.Errorf("drew %d then %d %.4f of the time, want %.4f", i, j, got, weighted)
 			}
 		}

@@ -121,7 +121,7 @@ func TestDamagedFilesAreRefused(t *testing.T) {
 		"group of true":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `true`) }, "repeated"},
 		"group missing":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `, 2.5`, ``) }, "groups"},
 		"class missing":    {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0]`) }, "classes"},
-		"class too large":  {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0, 9007199254740993]`) }, "too large"},
+		"class too large":  {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0, 9007199254740993]`) }, "rounded"},
 		"class of a list":  {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0, [1]]`) }, "class [1]"},
 	} {
 		t.Run(name, func(t *testing.T) {

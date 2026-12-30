@@ -21,7 +21,7 @@ type Row struct {
 }
 
 // A Learner is a model Python trained, ready to draw from. It never changes, so
-// any number of goroutines can share one.
+// any number of goroutines can share one, except one that WithRand made.
 type Learner struct {
 	model   model
 	classes []any

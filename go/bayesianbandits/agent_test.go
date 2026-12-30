@@ -420,7 +420,7 @@ func compareRewards(t *testing.T, c agentCase, rewards [][]float64) {
 			for d := range row {
 				got += (row[d] - row[last]) * (other[d] - other[last])
 			}
-			if math.Abs(got-want[i][j]) > 1e-9*math.Sqrt(want[i][i]*want[j][j]) {
+			if !(math.Abs(got-want[i][j]) <= 1e-9*math.Sqrt(want[i][i]*want[j][j])) {
 				t.Errorf("rows %v and %v have covariance %v, want %v", i, j, got, want[i][j])
 			}
 		}
@@ -503,7 +503,7 @@ func TestPicksFollowThePosterior(t *testing.T) {
 		}
 		for slot, row := range counts {
 			for arm, n := range row {
-				if gap := math.Abs(n/pulls - table[0][slot][arm]); gap > 0.02 {
+				if gap := math.Abs(n/pulls - table[0][slot][arm]); !(gap <= 0.02) {
 					t.Errorf("%s: slot %d has arm %v in %v of pulls, reported %v", id, slot, c.Tokens[arm], n/pulls, table[0][slot][arm])
 				}
 			}
@@ -645,7 +645,7 @@ func TestBatchIsEachContext(t *testing.T) {
 				for slot, row := range alone[0] {
 					for arm, want := range row {
 						for how, got := range map[string]float64{"apart": apart[i][slot][arm], "together": together[i][slot][arm]} {
-							if math.Abs(got-want) > c.noise {
+							if !(math.Abs(got-want) <= c.noise) {
 								t.Errorf("%s %s: context %d slot %d arm %d has probability %.3f %s and %.3f alone", name, kind, i, slot, arm, got, how, want)
 							}
 						}
@@ -682,7 +682,7 @@ func TestManyContexts(t *testing.T) {
 		}
 		want := []float64{0.5, 0.5, 1} // of the first arm, which wins a tie
 		for i := range many {
-			if far := math.Abs(table[i][0] - want[i%3]); arms[i] != arms[i%3] || far > 4/math.Sqrt(float64(c.draws)) {
+			if far := math.Abs(table[i][0] - want[i%3]); arms[i] != arms[i%3] || !(far <= 4/math.Sqrt(float64(c.draws))) {
 				t.Fatalf("%s: context %d got arm %d with %v, and arm %d is the first's with %v", name, i, arms[i], table[i], arms[i%3], want[i%3])
 			}
 		}
@@ -721,39 +721,64 @@ func TestGroupsFollowTheCost(t *testing.T) {
 		}
 		g.first = append(g.first, len(g.values))
 	}
-	agent := func(policy Policy, own bool) *LipschitzContextualAgent[int, int] {
-		return &LipschitzContextualAgent[int, int]{chooser[int, int]{tokens: given(arms), policy: policy}, &Learner{model: g},
+	block := func(of func(context, arm int) int) func(context, arm int) Row {
+		return func(context, arm int) Row {
+			row := Row{Values: []float64{1, float64(context), -1, float64(arm)}}
+			for f := range each {
+				row.Features = append(row.Features, of(context, arm)*each+f)
+			}
+			return row
+		}
+	}
+	shared := block(func(_, arm int) int { return arm % 2 })
+	own := block(func(context, arm int) int { return context*arms + arm })
+	group := func(_, arm int) Row { return Row{Values: []float64{float64(arm)}} }
+	gamma, err := LoadLearner(modelPath("gamma.safetensors"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyEvery := func(n int) func(context, arm int) Row {
+		return func(context, arm int) Row {
+			if context%n == 0 {
+				return Row{Features: []int{}}
+			}
+			return shared(context, arm)
+		}
+	}
+	partly := func(context, arm int) Row { // one feature for all contexts, in blocks of their own
+		i := (context*arms + arm) * each
+		return Row{Features: []int{arm * each, i + 1, i + 2}, Values: []float64{1, 1, 1}}
+	}
+	unfitted := &gaussian{link: "identity", width: -1, first: []int{0}}
+	unfitted.rest.sd = 1
+	for _, c := range []struct {
+		name   string
+		model  model
+		policy Policy
+		size   int // of a pull with probabilities
+		row    func(context, arm int) Row
+		want   int
+	}{
+		{"shared features", g, &UpperConfidenceBound{0.7, 100}, 100, shared, drawCells / arms / 100},
+		{"own features", g, &UpperConfidenceBound{0.7, 100}, 100, own, 1},
+		{"the same cost either way", gamma.model, &UpperConfidenceBound{0.7, 100}, 100, group, 1},
+		{"shared features, one draw to decide", g, &ThompsonSampling{1000}, 1, shared, contexts},
+		{"own features, one draw to decide", g, &ThompsonSampling{1000}, 1, own, 1},
+		{"a first context without features", g, &ThompsonSampling{1000}, 1, emptyEvery(contexts), contexts},
+		{"every fifth context without features", g, &ThompsonSampling{1000}, 1, emptyEvery(5), contexts},
+		{"many draws to make a root for", unfitted, &ThompsonSampling{1000}, 1, partly, 1},
+		{"few draws to make a root for", unfitted, &ThompsonSampling{20}, 1, partly, contexts},
+		{"more draws than fit", g, &UpperConfidenceBound{0.7, drawCells}, drawCells, shared, 1},
+	} {
+		a := &LipschitzContextualAgent[int, int]{chooser[int, int]{tokens: given(arms), policy: c.policy}, &Learner{model: c.model},
 			func(contexts, tokens []int) (rows []Row, _ error) {
 				for arm := range tokens {
 					for context := range contexts {
-						block := arm % 2
-						if own {
-							block = context*arms + arm
-						}
-						row := Row{Values: []float64{1, float64(context), -1, float64(arm)}}
-						for f := range each {
-							row.Features = append(row.Features, block*each+f)
-						}
-						rows = append(rows, row)
+						rows = append(rows, c.row(context, arm))
 					}
 				}
 				return rows, nil
 			}}
-	}
-	for _, c := range []struct {
-		name   string
-		policy Policy
-		size   int // of a pull with probabilities
-		own    bool
-		want   int
-	}{
-		{"shared features", &UpperConfidenceBound{0.7, 100}, 100, false, drawCells / arms / 100},
-		{"own features", &UpperConfidenceBound{0.7, 100}, 100, true, 1},
-		{"shared features, one draw to decide", &ThompsonSampling{1000}, 1, false, contexts},
-		{"own features, one draw to decide", &ThompsonSampling{1000}, 1, true, 1},
-		{"more draws than fit", &UpperConfidenceBound{0.7, drawCells}, drawCells, false, 1},
-	} {
-		a := agent(c.policy, c.own)
 		at, err := a.prepare(given(contexts))
 		if err != nil {
 			t.Fatal(err)
@@ -814,6 +839,17 @@ func TestSlicesEndWithTheirDraws(t *testing.T) {
 		if arms[i] != 1 || table[i][1] != 1 {
 			t.Errorf("context %d: picked arm %d with %v, want the arm worth more", i, arms[i], table[i])
 		}
+	}
+	whole := []float64{0, 0, 0, 1, 1, 1} // of one draw
+	headers := [][]float64{whole[:1], whole[1:2], whole[2:3], whole[3:4], whole[4:5], whole[5:]}
+	fixed := [][][]float64{headers[:3], headers[3:]}
+	agent := between(learner, 2, padding{&ThompsonSampling{1}}).WithReward(func([][][]float64, []int, [][]Row) ([][][]float64, error) { return fixed, nil })
+	arms, table, err = agent.PullWithProbabilities(contexts[:3])
+	if want := "[1 1 1] [[0 1] [0 1] [0 1]] <nil>"; fmt.Sprint(arms, table, err) != want {
+		t.Errorf("rewards in one piece of memory: %v %v %v, want %s", arms, table, err, want)
+	}
+	if cap(fixed[0]) != 6 || cap(fixed[0][0]) != 6 {
+		t.Error("the agent changed the table of a reward function, which another pull may be reading")
 	}
 	for seed := range uint64(6) { // either arm can be the one that wins anyway
 		seeded := func(policy Policy) string {
@@ -945,7 +981,7 @@ func TestTwinArms(t *testing.T) {
 			}
 		}
 		for _, got := range []float64{probabilities[0][last], wins / draws} {
-			if math.Abs(got-c.last) > 0.1*c.last {
+			if !(math.Abs(got-c.last) <= 0.1*c.last) {
 				t.Errorf("%s: the last arm has %v, want %v", name, got, c.last)
 			}
 		}
@@ -978,7 +1014,7 @@ func TestMixedOutputs(t *testing.T) {
 			t.Fatalf("%d, %d and %d numbers", size, len(samples[1]), len(samples[2]))
 		}
 		for d := range size {
-			if total := sum(samples[1][3*d:][:3]); math.Abs(total-1) > 1e-12 {
+			if total := sum(samples[1][3*d:][:3]); !(math.Abs(total-1) <= 1e-12) {
 				t.Errorf("draw %d of %d: the classes' probabilities add up to %v", d, size, total)
 			}
 		}
@@ -1148,8 +1184,12 @@ func TestBadPulls(t *testing.T) {
 	if err := pull(featurizes(nil, broken), 1)(); !errors.Is(err, broken) {
 		t.Errorf("the featurizer's error is lost in %v", err)
 	}
-	if shared.Learner() == nil || contextual.Learner("b") != contextual.learners[1] || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 || classes.Learner(20) != classes.arms.learners[1] || classes.Learner(99) != nil {
+	if shared.Learner() == nil || contextual.Learner("b").model != contextual.learners[1].model || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 || classes.Learner(20).model != classes.arms.learners[1].model || classes.Learner(99) != nil {
 		t.Error("wrong learner")
+	}
+	*shared.Learner(), *contextual.Learner("b") = Learner{}, Learner{}
+	if shared.Learner().model == nil || contextual.Learner("b").model == nil {
+		t.Error("the caller changed an agent's learner")
 	}
 	if labels := classes.Learner(20).Classes(); labels[0] == "changed" {
 		t.Fatal("the test needs another label")
@@ -1341,12 +1381,17 @@ func TestTokensAreRead(t *testing.T) {
 		{`[9007199254740993, 9007199254740992]`, as[int64](t, policy, 9007199254740993, 9007199254740992), ""},
 		{`[null, "a", 1.5, false]`, as[any](t, policy, nil, "a", 1.5, false), ""},
 		{`[1e+16]`, as[float64](t, policy, 1e16), ""},
-		{`[9007199254740993]`, as[float64](t, policy), "too large"},
-		{`[9007199254740993]`, as[any](t, policy), "too large"},
-		{`[9007199254740993]`, as[price](t, policy), "too large"},
-		{`[-9007199254740993]`, as[any](t, policy), "too large"},
-		{`[16777217]`, as[float32](t, policy), "too large"},
-		{`[16777217]`, as[ounces](t, policy), "too large"},
+		{`[9007199254740993]`, as[float64](t, policy), "rounded"},
+		{`[9007199254740993]`, as[any](t, policy), "rounded"},
+		{`[9007199254740993]`, as[price](t, policy), "rounded"},
+		{`[-9007199254740993]`, as[any](t, policy), "rounded"},
+		{`[16777217]`, as[float32](t, policy), "rounded"},
+		{`[16777217.0]`, as[float32](t, policy), "rounded"},
+		{`[100000010.0, -100000010.0]`, as[float32](t, policy), "rounded"}, // short forms
+		{`[1e+16]`, as[float32](t, policy), "rounded"},
+		{`[0.30000000000000004]`, as[float32](t, policy), "rounded"},
+		{`[0.10000000149011612]`, as[float32](t, policy, 0.1), ""},
+		{`[16777217]`, as[ounces](t, policy), "rounded"},
 		{`[1000000000000000128, 9223372036854775808]`, as[float64](t, policy, 1000000000000000128, 1<<63), ""},
 		{`[9007199254740992, 16777216, 0]`, as[price](t, policy, 1<<53, 1<<24, 0), ""},
 		{`[16777216, 0.1]`, as[float32](t, policy, 1<<24, 0.1), ""},

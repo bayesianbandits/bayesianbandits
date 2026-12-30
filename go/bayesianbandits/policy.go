@@ -17,8 +17,9 @@
 // WithReward is for a reward function.
 //
 // Agents, learners and policies never change, so any number of goroutines can
-// share them. To take a new file, load it and replace the pointer to the agent.
-// What a pull returns is the caller's to keep and change.
+// share them, except those WithRand made. To take a new file, load it and
+// replace the pointer to the agent. What a pull returns is the caller's to keep
+// and change.
 //
 // Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
 // Policy chooses arms from them. The README has a whole program, and the answers in

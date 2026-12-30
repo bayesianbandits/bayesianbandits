@@ -132,7 +132,7 @@ func newGrouped(prior []float64, groups []json.RawMessage, values []float64) (gr
 		if err != nil {
 			return m, fmt.Errorf("group %w", err)
 		}
-		if rounded(text, key) {
+		if rounded(text, key, 64) {
 			return m, fmt.Errorf("group %s is too large", group)
 		}
 		if _, repeated := m.groups[key]; repeated {
@@ -144,7 +144,7 @@ func newGrouped(prior []float64, groups []json.RawMessage, values []float64) (gr
 }
 
 // readLabel reads an arm's token or a class. It fails rather than make another
-// one of a whole number.
+// number of one.
 func readLabel[T any](text json.RawMessage, label *T) error {
 	// null leaves a T that cannot be nil as it was, and a list cannot be a key
 	if any(*label) != nil && string(text) == "null" || text[0] == '[' || text[0] == '{' {
@@ -153,15 +153,23 @@ func readLabel[T any](text json.RawMessage, label *T) error {
 	if err := json.Unmarshal(text, label); err != nil {
 		return fmt.Errorf("%s: %w", text, err)
 	}
-	if x := reflect.ValueOf(*label); x.IsValid() && x.CanFloat() && rounded(string(text), x.Float()) {
-		return fmt.Errorf("%s is too large for a %T", text, *label)
+	if x := reflect.ValueOf(*label); x.IsValid() && x.CanFloat() && rounded(string(text), x.Float(), x.Type().Bits()) {
+		return fmt.Errorf("%s would be rounded as a %T", text, *label)
 	}
 	return nil
 }
 
-// rounded is whether x is not the whole number in text but one near it. Python's
-// can have any number of digits.
-func rounded(text string, x float64) bool {
+// rounded is whether x is not the number in text but one near it. Python's whole
+// numbers can have any number of digits, and a float32 has fewer than its floats.
+func rounded(text string, x float64, bits int) bool {
+	if bits == 32 {
+		want, _ := strconv.ParseFloat(text, 64)
+		short, _ := strconv.ParseFloat(strconv.FormatFloat(x, 'g', -1, 32), 64)
+		// 0.1 is the short form of a float32
+		if x != want && (short != want || want == math.Trunc(want)) {
+			return true
+		}
+	}
 	return !strings.ContainsAny(text, ".eE") && strconv.FormatFloat(x, 'f', 0, 64) != text
 }
 

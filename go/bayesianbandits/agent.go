@@ -36,7 +36,8 @@ type Reward[C any, T comparable] func(samples [][][]float64, tokens []T, context
 type ArmFeaturizer[C any, T comparable] func(contexts []C, tokens []T) ([]Row, error)
 
 // An Agent chooses among arms that each have their own learner and no context.
-// An agent never changes, so any number of goroutines can share one.
+// An agent never changes, so any number of goroutines can share one, except one
+// that WithRand made.
 type Agent[T comparable] struct {
 	arms       *ContextualAgent[T]
 	posteriors []*posterior
@@ -144,7 +145,7 @@ func (a *Agent[T]) prepare() (scorer, error) {
 }
 
 // A ContextualAgent chooses among arms that each have their own learner, all
-// given the same contexts. Like an Agent, it can be shared.
+// given the same contexts. It can be shared as an Agent can.
 type ContextualAgent[T comparable] struct {
 	chooser[Row, T]
 	learners []*Learner
@@ -196,7 +197,8 @@ func (a *ContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }
 // Learner is an arm's learner, or nil if no arm has that token.
 func (a *ContextualAgent[T]) Learner(token T) *Learner {
 	if i := slices.Index(a.tokens, token); i >= 0 {
-		return a.learners[i]
+		learner := *a.learners[i] // or the caller could change the agent's
+		return &learner
 	}
 	return nil
 }
@@ -276,7 +278,7 @@ func (a *ContextualAgent[T]) prepare(contexts []Row) (scorer, error) {
 
 // A LipschitzContextualAgent chooses among arms that share one learner, which
 // tells them apart by the features its ArmFeaturizer makes. A context can be of
-// any type C that the featurizer understands. Like an Agent, it can be shared.
+// any type C that the featurizer understands. It can be shared as an Agent can.
 type LipschitzContextualAgent[C any, T comparable] struct {
 	chooser[C, T]
 	learner   *Learner
@@ -323,7 +325,10 @@ func newLipschitzContextualAgent[C any, T comparable](file *tensorFile, state, s
 func (a *LipschitzContextualAgent[C, T]) Tokens() []T { return slices.Clone(a.tokens) }
 
 // Learner is the learner the arms share.
-func (a *LipschitzContextualAgent[C, T]) Learner() *Learner { return a.learner }
+func (a *LipschitzContextualAgent[C, T]) Learner() *Learner {
+	learner := *a.learner
+	return &learner
+}
 
 // WithReward is this agent with a reward function, or with none for nil. The
 // agent itself stays as it is.
@@ -533,23 +538,34 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 
 // group is how many contexts take a turn together. Their draws have to fit in
 // drawCells. Together they share the weights of features they have in common,
-// and alone there are fewer rows to find a root for.
+// and alone there are fewer rows to find a root for, so it is one of the two.
 func (c *chooser[C, T]) group(at scorer, contexts, size int) int {
 	draws := size
-	if size == 1 { // ThompsonSampling, which makes more of them, in batches
+	if size == 1 { // for a policy that asks for more, in batches
 		size, draws = fewestDraws, 1000
+		if p, ok := c.policy.(*ThompsonSampling); ok {
+			draws = p.propensitySamples
+		}
 	}
 	most := min(contexts, max(1, drawCells/len(c.tokens)/size))
-	cost := func(contexts int) (sum int) {
-		for _, q := range at(0, contexts) {
+	if most == 1 {
+		return 1
+	}
+	cost := func(first, last int) (sum int) {
+		for _, q := range at(first, last) {
 			sum += q.law.cost(draws)
 		}
 		return sum
 	}
-	if most > 1 && most*cost(1) < cost(most) {
-		return 1
+	apart, few := 0, min(most, 4) // more than one, which can be unlike the others
+	for i := range few {
+		context := i * (most - 1) / (few - 1)
+		apart += cost(context, context+1)
 	}
-	return most
+	if apart*most > cost(0, most)*few {
+		return most
+	}
+	return 1
 }
 
 // A pull is one call of choose.
@@ -567,6 +583,8 @@ type buffer struct {
 	cells   []float64
 	rows    [][]float64
 	samples [][][]float64
+	capped  [][]float64 // what a reward function made of them
+	rewards [][][]float64
 }
 
 // draw makes size rewards of every arm in some contexts.
@@ -589,31 +607,38 @@ func (p *pull[C, T]) draw(posteriors []*posterior, contexts []C, size int, b *bu
 	for rows := b.rows; len(rows) > 0; rows = rows[len(contexts):] {
 		b.samples = append(b.samples, rows[:len(contexts):len(contexts)])
 	}
-	samples := b.samples
-	if p.reward != nil {
-		var err error
-		samples, err = p.reward(samples, slices.Clone(p.tokens), contexts) // or it could change the agent's
-		if err != nil {
-			return nil, fmt.Errorf("bayesianbandits: reward function: %w", err)
+	if p.reward == nil {
+		for i, rows := range b.samples {
+			if len(rows[0]) != size {
+				return nil, fmt.Errorf("bayesianbandits: arm %v has several classes, so its agent needs WithReward", p.tokens[i])
+			}
 		}
+		return b.samples, nil
 	}
-	if len(samples) != len(p.tokens) {
-		return nil, fmt.Errorf("bayesianbandits: the reward function returned %d arms, not %d", len(samples), len(p.tokens))
+	rewards, err := p.reward(b.samples, slices.Clone(p.tokens), contexts) // or it could change the agent's
+	if err != nil {
+		return nil, fmt.Errorf("bayesianbandits: reward function: %w", err)
 	}
-	for i, rows := range samples {
+	if len(rewards) != len(p.tokens) {
+		return nil, fmt.Errorf("bayesianbandits: the reward function returned %d arms, not %d", len(rewards), len(p.tokens))
+	}
+	// The table is the reward function's, and may be shared. In this one, appending
+	// to a row cannot write over another.
+	b.capped = slices.Grow(b.capped[:0], len(p.tokens)*len(contexts))
+	b.rewards = slices.Grow(b.rewards[:0], len(p.tokens))
+	for i, rows := range rewards {
 		if len(rows) != len(contexts) {
 			return nil, fmt.Errorf("bayesianbandits: the reward function returned %d contexts for arm %v, not %d", len(rows), p.tokens[i], len(contexts))
 		}
 		for _, row := range rows {
-			if len(row) != size && p.reward == nil {
-				return nil, fmt.Errorf("bayesianbandits: arm %v has several classes, so its agent needs WithReward", p.tokens[i])
-			}
 			if len(row) != size {
 				return nil, fmt.Errorf("bayesianbandits: the reward function returned %d numbers for arm %v, not one for each of %d draws", len(row), p.tokens[i], size)
 			}
+			b.capped = append(b.capped, slices.Clip(row))
 		}
+		b.rewards = append(b.rewards, slices.Clip(b.capped[i*len(contexts):]))
 	}
-	return samples, nil
+	return b.rewards, nil
 }
 
 // decide lets the policy choose in some contexts, and checks what it says.

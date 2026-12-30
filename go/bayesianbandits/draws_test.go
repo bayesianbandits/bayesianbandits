@@ -176,7 +176,7 @@ func compareLaw(t *testing.T, c drawCase, some []int, route string, fill fill) {
 				got += (out[i][d] - mean) * (out[j][d] - out[j][draws-1])
 			}
 			want := c.Expect.Covariance
-			if math.Abs(got-want[r][q]) > 1e-9*math.Sqrt(want[r][r]*want[q][q]) {
+			if !(math.Abs(got-want[r][q]) <= 1e-9*math.Sqrt(want[r][r]*want[q][q])) {
 				t.Errorf("rows %v by %s: rows %d and %d have covariance %v, want %v", some, route, r, q, got, want[r][q])
 			}
 		}
@@ -194,7 +194,7 @@ func compareResponse(t *testing.T, c drawCase, l *gaussianLaw) {
 		l.fill(out, size, noChance{&known{t: t, c: c}})
 		for i, want := range c.Expect.Response {
 			for _, got := range out[i] {
-				if !within(got, want, 0) && math.Abs(got-want) > 1e-300 {
+				if !within(got, want, 0) && !(math.Abs(got-want) <= 1e-300) {
 					t.Errorf("row %d has response %v, want %v", i, got, want)
 				}
 			}
@@ -311,7 +311,7 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 					}
 					full := c.Expect.Covariance
 					limit := 0.025 * spread * math.Sqrt(full[i][i]*full[j][j])
-					if math.Abs(covariance-spread*full[i][j]) > limit {
+					if !(math.Abs(covariance-spread*full[i][j]) <= limit) {
 						t.Errorf("%s %s: rows %d and %d have covariance %.4f, want %.4f", id, route, i, j, covariance, spread*full[i][j])
 					}
 				}
@@ -513,7 +513,7 @@ func TestFoldKeepsSmallDifferences(t *testing.T) {
 				}
 				return total
 			}
-			if got, want := length(root, true), length(all, false); math.Abs(got-want) > 1e-14*(1+limit) {
+			if got, want := length(root, true), length(all, false); !(math.Abs(got-want) <= 1e-14*(1+limit)) {
 				t.Fatalf("%d rows, %g apart: weighted by %v the deviation is %v, want %v", rows, apart, weights, got, want)
 			}
 		}
@@ -560,7 +560,7 @@ func TestNearlyEqualRows(t *testing.T) {
 			for i := range difference {
 				difference[i] = out[1][i] - out[0][i]
 			}
-			if got := math.Sqrt(2 * dot(difference, difference)); math.Abs(got/apart-1) > 1e-5 {
+			if got := math.Sqrt(2 * dot(difference, difference)); !(math.Abs(got/apart-1) <= 1e-5) {
 				t.Errorf("rows %g apart: their difference has deviation %g", apart, got)
 			}
 			for r, want := range []float64{1, 1 + apart*apart, 1.02, 1.02}[:len(out)] {
@@ -602,7 +602,7 @@ func TestIndependentFeatures(t *testing.T) {
 			for r := range out {
 				for q := range r + 1 {
 					got, want := 2*dot(out[r], out[q]), dot(full[r], full[q])
-					if math.Abs(got-want) > 1e-12*(1+math.Sqrt(dot(full[r], full[r])*dot(full[q], full[q]))) {
+					if !(math.Abs(got-want) <= 1e-12*(1+math.Sqrt(dot(full[r], full[r])*dot(full[q], full[q])))) {
 						t.Fatalf("%d rows of %d features: rows %d and %d have covariance %v, want %v", n, features, r, q, got, want)
 					}
 				}
@@ -635,7 +635,7 @@ func TestSpreads(t *testing.T) {
 	l := &gaussianLaw{g: &gaussian{a: 0.01, b: 2}}
 	for square, want := range map[float64]float64{2: math.Sqrt2, 1e-20: 2e10, 0: 2 / math.Sqrt(5e-324)} {
 		chance := &known{t: t, c: drawCase{Decisions: []decision{{DF: 0.02, ChiSquare: square}}}}
-		if got := l.spreads(make([]float64, 1), chance)[0]; math.Abs(got/want-1) > 1e-9 {
+		if got := l.spreads(make([]float64, 1), chance)[0]; !(math.Abs(got/want-1) <= 1e-9) {
 			t.Errorf("a chi-square of %v spreads by %v, want %v", square, got, want)
 		}
 	}
@@ -702,7 +702,7 @@ func TestSampleInBlocks(t *testing.T) {
 			for _, x := range row[r*classes:][:classes] {
 				total += x
 			}
-			if math.Abs(total-1) > 1e-9 {
+			if !(math.Abs(total-1) <= 1e-9) {
 				t.Fatalf("draw %d of row %d adds up to %v", draw, r, total)
 			}
 		}
@@ -833,12 +833,12 @@ func TestRandomVariates(t *testing.T) {
 			slices.Sort(x)
 			gap := 0.0
 			for i, v := range x {
-				if v > 0 { // small shapes round to zero
+				if v != 0 { // small shapes round to zero
 					p := gammaBelow(shape, v)
 					gap = max(gap, math.Abs(p-float64(i)/n), math.Abs(p-float64(i+1)/n))
 				}
 			}
-			if gap > limit {
+			if !(gap <= limit) {
 				t.Errorf("%s of shape %v is %.4f from its distribution, over %.4f", name, shape, gap, limit)
 			}
 		}
@@ -854,7 +854,7 @@ func TestRandomVariates(t *testing.T) {
 		}
 		first += out[0] / n
 	}
-	if math.Abs(first-0.25) > 0.006 {
+	if !(math.Abs(first-0.25) <= 0.006) {
 		t.Errorf("the first class has mean probability %.4f, want 0.25", first)
 	}
 }
