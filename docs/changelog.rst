@@ -25,6 +25,9 @@ Unreleased
   longer pull an arm whose score overflowed to NaN; it ranks last, as in a
   ``top_k`` slate. ``EXP3A`` no longer returns NaN probabilities when an
   arm's mean is NaN or infinite (#341)
+- ``EmpiricalBayesDirichletClassifier`` no longer writes its tuned prior into
+  the ``alphas`` dictionary it was given, which changed the prior of every
+  other model built from that dictionary (#344)
 
 1.6.0 (2026-12-20)
 ------------------

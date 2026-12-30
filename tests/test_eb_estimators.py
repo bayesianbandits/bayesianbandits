@@ -1075,6 +1075,22 @@ class TestEBDirichletClassifier:
                 # Just check it's not zero — correction happened
                 assert np.any(np.abs(diff) > 1e-10)
 
+    # With no tuning in fit, partial_fit is the first to write the prior.
+    @pytest.mark.parametrize("n_eb_iter", [10, 0])
+    def test_tuning_leaves_the_callers_dict_alone(self, dirichlet_data, n_eb_iter):
+        """Models built from one dict do not see each other's tuned prior."""
+        X, y = dirichlet_data
+        alphas: dict[int | str, float] = {0: 1.0, 1: 1.0}
+        model = EmpiricalBayesDirichletClassifier(
+            alphas, n_eb_iter=n_eb_iter, random_state=42
+        )
+        other = EmpiricalBayesDirichletClassifier(alphas, random_state=42)
+
+        model.fit(X[:60], y[:60]).partial_fit(X[60:], y[60:])
+
+        assert list(model.alphas.values()) == model.prior_.tolist() != [1.0, 1.0]
+        assert alphas == other.alphas == {0: 1.0, 1: 1.0}
+
     def test_n_eb_iter_zero(self, dirichlet_data):
         """n_eb_iter=0 disables EB; prior stays at initial values."""
         X, y = dirichlet_data
