@@ -800,14 +800,15 @@ class ContextualAgent(MemoryUsageMixin, Generic[ContextType, TokenType]):
 
     def _serving_state(self) -> Dict[str, Any]:
         """Each arm's block, in the order of the state's ``arms``."""
-        plain = Arm.sample, Arm.sample_marginal
+
+        def plain(arm: Any) -> bool:
+            names = "sample", "sample_marginal", "pull"
+            return all(getattr(type(arm), n, None) is getattr(Arm, n) for n in names)
+
         return versioned(
             SERVING_VERSION,
             arms=[
-                serving_state(arm.learner)
-                if (type(arm).sample, type(arm).sample_marginal) == plain
-                else None
-                for arm in self.arms
+                serving_state(arm.learner) if plain(arm) else None for arm in self.arms
             ],
         )
 

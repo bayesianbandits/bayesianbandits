@@ -4,7 +4,7 @@ a reader without this library can draw from the model.
 :func:`serving_state` mirrors the state: one block per learner, in an
 agent's ``arms`` or ``learner``. Each block carries a version ``v``. A
 learner whose draws are its own, such as a subclass that overrides
-``sample``, has ``None`` and cannot be served. One in a
+``sample``, has ``None`` and cannot be served. One behind the steps of a
 ``LearnerPipeline`` has ``steps`` true: the steps are not in the file, and
 the block is for rows they have transformed.
 
@@ -41,7 +41,6 @@ from numpy.typing import NDArray
 from scipy.linalg import LinAlgError
 from scipy.sparse import csc_array
 
-from ._arm import _defines_before_sample
 from ._sparse_bayesian_linear_regression import (
     _principal_block,
     create_sparse_factor,
@@ -51,13 +50,19 @@ from ._state import csc_state, index_dtype, versioned
 
 SERVING_VERSION = 1
 
+# a class that overrides one of these draws in its own way
+_DRAWS = {"sample", "sample_marginal", "sample_reward_space"}
+
 
 def serving_state(model: Any) -> Optional[Dict[str, Any]]:
     """The serving block of a learner, or those of an agent's learners."""
-    if not _defines_before_sample(model, "_serving_state"):
-        return None
-    state: Optional[Dict[str, Any]] = model._serving_state()
-    return state
+    for klass in type(model).__mro__:
+        if "_serving_state" in vars(klass):
+            state: Optional[Dict[str, Any]] = model._serving_state()
+            return state
+        if not _DRAWS.isdisjoint(vars(klass)):
+            break
+    return None
 
 
 def gaussian_block(

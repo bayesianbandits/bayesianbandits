@@ -359,6 +359,7 @@ def answer(case: Case) -> Case:
     expect = run(case, rng)
     done = {**case, "decisions": rng.log, "expect": expect}
     samples = np.array(case["samples"])
+    more = np.array(case.get("more_samples", []), dtype=np.float64)
     finite = samples[np.isfinite(samples)]
     # sums and means of these are exact in any order; IDS also splits ties
     exact = np.all(finite * 4 % 1 == 0) and samples.shape[1] in (1, 2, 4, 8)
@@ -367,10 +368,14 @@ def answer(case: Case) -> Case:
     for seed in range(5):
         r = np.random.default_rng(seed)
         nudge: Dict[float, float] = {}  # by value, so ties stay ties
-        for v in map(float, np.unique(finite)):
+        for v in map(float, np.unique([*finite, *more[np.isfinite(more)]])):
             nudge[v] = v * (1 + 1e-12 * r.uniform(-1, 1))
-        nudged = [[nudge.get(v, v) for v in row] for row in case["samples"]]
-        again = run({**done, "samples": nudged}, Replay(rng.log))
+        nudged = {
+            key: [[nudge.get(v, v) for v in row] for row in case[key]]
+            for key in ("samples", "more_samples")
+            if key in case
+        }
+        again = run({**done, **nudged}, Replay(rng.log))
         same = all(again[k] == expect[k] for k in expect if k != "probabilities")
         p, q = again["probabilities"], expect["probabilities"]
         if not same or not np.allclose(p, q, rtol=0, atol=1e-8):

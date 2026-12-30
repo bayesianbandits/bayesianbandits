@@ -5,6 +5,7 @@ is compared with the library's own ``sample``, run on a generator that
 returns unit vectors, which gives the exact mean and covariance."""
 
 import json
+from types import SimpleNamespace
 from typing import Any, Dict
 
 import numpy as np
@@ -207,6 +208,11 @@ class _Clipped(NormalRegressor):
         return super().sample(X, size).clip(0, 1)
 
 
+class _Marginal(GammaRegressor):
+    def sample_marginal(self, X, size=1):
+        raise NotImplementedError
+
+
 class _OwnSample(Arm[Any, Any]):
     def sample(self, X: Any, size: int = 1) -> Any:
         raise NotImplementedError
@@ -214,6 +220,11 @@ class _OwnSample(Arm[Any, Any]):
 
 class _OwnMarginal(Arm[Any, Any]):
     def sample_marginal(self, X: Any, size: int = 1) -> Any:
+        raise NotImplementedError
+
+
+class _OwnToken(Arm[Any, Any]):
+    def pull(self) -> Any:
         raise NotImplementedError
 
 
@@ -244,11 +255,23 @@ def test_agents_have_a_block_for_each_learner(tmp_path):
     wrapped = AgentPipeline(steps, contextual)
     assert blocks(wrapped)["arms"][1:] == [gamma, dirichlet, None]
     assert blocks(agent(Agent, GammaRegressor(1, 1))) == {"v": 1, "arms": [gamma]}
-    for kind in _OwnSample, _OwnMarginal:
-        own = Agent([kind(0, learner=GammaRegressor(1, 1))], ThompsonSampling())
-        assert blocks(own)["arms"] == [None]
-    assert blocks(LearnerPipeline(steps, _Clipped(1.0, 1.0))) is None
+    for kind in _OwnSample, _OwnMarginal, _OwnToken:
+        arms = [
+            Arm(0, learner=GammaRegressor(1, 1)),
+            kind(1, learner=GammaRegressor(1, 1)),
+        ]
+        assert blocks(Agent(arms, ThompsonSampling()))["arms"] == [gamma, None]
+    for learner in _Clipped(1.0, 1.0), _Marginal(1, 1):
+        assert blocks(learner) is None
+        assert blocks(LearnerPipeline(steps, learner)) is None
     assert blocks(LearnerPipeline([], GammaRegressor(1, 1))) == {"v": 1}
+    behind = blocks(LearnerPipeline(steps, GammaRegressor(1, 1)))
+    assert behind == {"v": 1, "steps": True}
+    lookalike = SimpleNamespace(action_token=0, learner=GammaRegressor(1, 1))
+    odd: Any = [Arm(1, learner=GammaRegressor(1, 1)), lookalike]
+    assert Agent(odd, ThompsonSampling())._serving_state()["arms"] == [gamma, None]
+    pair = blocks(agent(Agent, *(NormalRegressor(a, 1.0) for a in (1.0, 4.0))))
+    assert [arm["rest"]["precision"] for arm in pair["arms"]] == [1.0, 4.0]
 
     shared = LipschitzContextualAgent(
         [Arm(i) for i in range(2)],

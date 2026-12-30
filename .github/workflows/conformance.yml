@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+permissions:
+  contents: read
+
 jobs:
   unchanged:
     name: No recorded answer changed without approval
@@ -16,5 +19,5 @@ jobs:
       - name: Compare with the base branch
         # HEAD is the merge commit, so its first parent is the base
         env:
-          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'expected-answers-approved') }}
-        run: python3 conformance/changed.py HEAD^1 || "$APPROVED"
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'expected-answers-approved') && '--approved' || '' }}
+        run: python3 conformance/changed.py HEAD^1 $APPROVED

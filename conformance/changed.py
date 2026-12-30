@@ -3,7 +3,8 @@
     python conformance/changed.py origin/master
 
 Exits 1 if a recorded case was edited or removed, or if a language was dropped
-from ``support.json`` or gained an exemption there. New cases are free.
+from ``support.json`` or gained an exemption there, unless ``--approved`` comes
+last. New cases are free.
 """
 
 import json
@@ -58,7 +59,7 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def main(ref: str) -> int:
+def main(ref: str, approved: str = "") -> int:
     names = _git("ls-tree", "-z", "--name-only", "-r", ref, ".").split("\0")
     names = [name for name in names if name.endswith(".json")]
     old = {name: json.loads(_git("show", f"{ref}:./{name}")) for name in names}
@@ -70,8 +71,8 @@ def main(ref: str) -> int:
     support = [part.pop("support.json", {}) for part in (old, new)]
     lines = changed(old, new, *support)
     print("\n".join(lines) or "no recorded answer changed")
-    return bool(lines)
+    return bool(lines) and approved != "--approved"
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

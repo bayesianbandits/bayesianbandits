@@ -136,3 +136,14 @@ def test_changed_reports_edits_removals_and_exemptions() -> None:
     # an edited copy before the recorded case
     twice = {"x": [{**a, "expect": 9}, a]}
     assert changed({"x": [a]}, twice, {}, {}) == ["there twice: a"]
+
+
+def test_approval_covers_changed_answers_only() -> None:
+    script = runpy.run_path(str(FOLDER / "changed.py"))
+    replies = {"ls-tree": "gone/x.json\0", "show": '[{"id": "a"}]'}
+    script["main"].__globals__["_git"] = lambda *args: replies[args[0]]
+    assert script["main"]("base")
+    assert not script["main"]("base", "--approved")
+    replies["show"] = "damaged"
+    with pytest.raises(json.JSONDecodeError):
+        script["main"]("base", "--approved")

@@ -40,7 +40,7 @@ The docstrings in `src/bayesianbandits/policies` say how each policy scores the 
 
 - Ties go to the arm that comes first. A slate is never longer than the arms.
 - `ThompsonSampling` counts the deciding draw along with the extra ones.
-- `UpperConfidenceBound` interpolates linearly between the two draws around the quantile, as `numpy.quantile` does. NaN draws sort last, and matter only if one of those two is NaN.
+- `UpperConfidenceBound` interpolates linearly between the two draws around the quantile, as `numpy.quantile` does. Between draws `a` and `b`, at a fraction `f` of the way, it is `a + (b - a) * f`, or `b - (b - a) * (1 - f)` for `f` of 0.5 or more, so infinite draws can make it NaN. NaN draws sort last. If `f` is above 0 and any draw after `a` is NaN, so is `b`.
 - `InformationDirectedSampling` splits a draw evenly among the arms tied for best in it.
 
 What each policy uses the decisions for:
@@ -83,7 +83,7 @@ A language loads the case's file as its `agent` and pulls once, for one context.
 | `agent`, `learners` | the Python class, and the constructor arguments of each arm's learner or of the one they share |
 | `file`, `sha256` | the agent in `models/` |
 | `tokens` | the arms' action tokens, in the file's order |
-| `features`, `rows` | as in a draw case. `Agent` has no rows, `ContextualAgent` has the context, and `LipschitzContextualAgent` has what its featurizer makes for each arm |
+| `features`, `rows` | as in a draw case. `Agent` has no rows and draws at `[1]`, `ContextualAgent` has the context, and `LipschitzContextualAgent` has what its featurizer makes for each arm |
 | `policy`, `parameters`, `top_k` | as in a policy case |
 | `reward` | the reward function, or null |
 | `decisions` | the random numbers and choices, in order |
