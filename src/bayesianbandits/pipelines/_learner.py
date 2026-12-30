@@ -19,6 +19,7 @@ from .._arm import (
     resolve_reward_space_sampler,
 )
 from .._memory import MemoryUsageMixin
+from .._serving import serving_state
 
 X_contra = TypeVar("X_contra", contravariant=True)
 
@@ -408,6 +409,10 @@ class LearnerPipeline(MemoryUsageMixin, Generic[X_contra]):
         built, and stay in code, so the state is the learner's alone.
         """
         return cast(Any, self._learner).state_dict()
+
+    def _serving_state(self) -> Optional[Dict[str, Any]]:
+        """The final learner's block, for features the steps have transformed."""
+        return serving_state(self._learner)
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
         """Restore a state from :meth:`state_dict` into the final learner."""

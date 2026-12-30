@@ -506,6 +506,17 @@ def _stacked_L(L_block: csc_array, trivial_diag: NDArray[np.float64]) -> csc_arr
     return csc_array(block_diag([L_block, diags(np.sqrt(trivial_diag))], format="csc"))
 
 
+def _row_features(
+    observed: Union[NDArray[np.intp], slice],
+    perm: NDArray[np.intp],
+    trivial: NDArray[np.intp],
+) -> NDArray[np.intp]:
+    """The feature of each factor row: the block's in the backend's
+    permutation ``perm``, then the trivial ones ascending."""
+    block = perm if isinstance(observed, slice) else observed[perm]
+    return np.concatenate([block, trivial]).astype(np.intp)
+
+
 @dataclass
 class CholmodSparseFactor(MemoryUsageMixin):
     """A CHOLMOD factor over the observed block of a precision matrix, and
@@ -709,6 +720,10 @@ class CholmodSparseFactor(MemoryUsageMixin):
         """
         L = _stacked_L(csc_array(self._factor.L), self._trivial_diag)
         return L if self._scale == 1.0 else csc_array(L * np.sqrt(self._scale))
+
+    def row_features(self) -> NDArray[np.intp]:
+        """The feature each row of :meth:`get_L_csc` stands for."""
+        return _row_features(self._observed, self._factor.perm, self._trivial)
 
 
 @dataclass
@@ -967,6 +982,10 @@ class SuperLUSparseFactor(MemoryUsageMixin):
         ``sqrt`` of the scale."""
         L = _stacked_L(csc_array(self._L), self._trivial_diag)
         return L if self._scale == 1.0 else csc_array(L * np.sqrt(self._scale))
+
+    def row_features(self) -> NDArray[np.intp]:
+        """See :meth:`CholmodSparseFactor.row_features`."""
+        return _row_features(self._observed, self._perm, self._trivial)
 
 
 def _superlu_factor(precision: csc_array) -> SuperLUSparseFactor:

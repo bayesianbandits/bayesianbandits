@@ -971,11 +971,21 @@ def test_agent_loads_a_custom_learner_through_its_own_methods():
 # ---- files ------------------------------------------------------------------
 
 
+class _Custom:
+    """A model of the user's own, with any state."""
+
+    def __init__(self, state):
+        self.state = state
+
+    def state_dict(self):
+        return self.state
+
+
 @pytest.mark.parametrize("factory, kind", DENSE + SPARSE)
 def test_file_round_trip(factory, kind, tmp_path):
     est = factory()
     est.partial_fit(*_batch(kind, _is_sparse(est), seed=0))
-    save_state(est.state_dict(), tmp_path / "state.safetensors")
+    save_state(est, tmp_path / "state.safetensors")
     state = load_state(tmp_path / "state.safetensors")
     _assert_same_state(state, est.state_dict())
 
@@ -989,7 +999,7 @@ def test_file_round_trip(factory, kind, tmp_path):
 def test_agent_file_round_trip_continues_the_original(make, tmp_path):
     original = make()
     _play(original, 5, np.random.default_rng(0))
-    save_state(original.state_dict(), tmp_path / "agent.safetensors")
+    save_state(original, tmp_path / "agent.safetensors")
     restored = make(seed=99)
     restored.load_state_dict(load_state(tmp_path / "agent.safetensors"))
     assert _play(restored, 5, np.random.default_rng(1)) == _play(
@@ -1001,7 +1011,7 @@ def test_agent_file_round_trip_continues_the_original(make, tmp_path):
     "tokens", [(0, None, True), (1.5, "é"), tuple(np.arange(2)), tuple(np.ones(1))]
 )
 def test_file_keeps_tokens(tokens, tmp_path):
-    save_state(_contextual(tokens).state_dict(), tmp_path / "agent.safetensors")
+    save_state(_contextual(tokens), tmp_path / "agent.safetensors")
     state = load_state(tmp_path / "agent.safetensors")
     assert [token for token, _ in state["arms"]] == list(tokens)
     _contextual(tokens).load_state_dict(state)
@@ -1010,7 +1020,7 @@ def test_file_keeps_tokens(tokens, tmp_path):
 def test_file_keeps_arrays_in_any_memory_order(tmp_path):
     a = np.arange(6.0).reshape(2, 3)
     arrays = [a, np.asfortranarray(a), a.T, a[:, ::2], a[::-1], np.array(1.0)]
-    save_state({"arrays": arrays}, tmp_path / "state.safetensors")
+    save_state(_Custom({"arrays": arrays}), tmp_path / "state.safetensors")
     loaded = load_state(tmp_path / "state.safetensors")["arrays"]
     for array, restored in zip(arrays, loaded):
         np.testing.assert_array_equal(restored, array, strict=True)
@@ -1019,19 +1029,29 @@ def test_file_keeps_arrays_in_any_memory_order(tmp_path):
 def test_save_state_rejects_what_a_file_would_change(tmp_path):
     path = tmp_path / "state.safetensors"
     with pytest.raises(TypeError, match=r"arms\.0\.0 is a tuple"):
-        save_state(_contextual(tokens=(("a", 1),)).state_dict(), path)
-    with pytest.raises(TypeError, match="state is a ContextualAgent"):
-        save_state(_contextual(), path)  # type: ignore[arg-type]
+        save_state(_contextual(tokens=(("a", 1),)), path)
+    with pytest.raises(TypeError, match="takes the model itself"):
+        save_state(_contextual().state_dict(), path)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="counts has keys that are not strings"):
-        save_state({"counts": {1: 2}}, path)
-    with pytest.raises(ValueError, match="mean is nan"):
-        save_state({"mean": float("nan")}, path)
+        save_state(_Custom({"counts": {1: 2}}), path)
     assert not path.exists()
+
+
+def test_file_keeps_numbers_json_lacks(tmp_path):
+    path = tmp_path / "state.safetensors"
+    save_state(_Custom({"x": [float("inf"), float("-inf"), float("nan")]}), path)
+    np.testing.assert_array_equal(load_state(path)["x"], [np.inf, -np.inf, np.nan])
+    # empirical Bayes without tuning reports a log evidence of -inf
+    est = EmpiricalBayesNormalRegressor(n_eb_iter=0)
+    est.fit(*_batch("real", False, seed=0))
+    save_state(est, path)
+    est.load_state_dict(load_state(path))
+    assert est.log_evidence_ == -np.inf
 
 
 def test_failed_save_keeps_the_old_file(monkeypatch, tmp_path):
     path = tmp_path / "state.safetensors"
-    save_state({"x": np.ones(2)}, path)
+    save_state(_Custom({"x": np.ones(2)}), path)
 
     def full_disk(tensors, filename, metadata):
         with open(filename, "wb") as file:
@@ -1040,7 +1060,7 @@ def test_failed_save_keeps_the_old_file(monkeypatch, tmp_path):
 
     monkeypatch.setattr("safetensors.numpy.save_file", full_disk)
     with pytest.raises(OSError, match="No space left"):
-        save_state({"x": np.zeros(2)}, path)
+        save_state(_Custom({"x": np.zeros(2)}), path)
     assert load_state(path)["x"].tolist() == [1.0, 1.0]
     assert list(tmp_path.iterdir()) == [path]
 
@@ -1048,11 +1068,11 @@ def test_failed_save_keeps_the_old_file(monkeypatch, tmp_path):
 def test_saved_file_has_the_mode_of_a_plain_write(tmp_path):
     path, plain = tmp_path / "state.safetensors", tmp_path / "plain"
     plain.touch()
-    save_state({}, path)
+    save_state(_Custom({}), path)
     assert path.stat().st_mode == plain.stat().st_mode
     for file in (path, plain):
         file.chmod(0o604)
-    save_state({}, path)
+    save_state(_Custom({}), path)
     assert path.stat().st_mode == plain.stat().st_mode
 
 
@@ -1060,7 +1080,7 @@ def test_saved_file_has_the_mode_of_a_plain_write(tmp_path):
 def test_save_state_follows_a_symlink(tmp_path):
     path, link = tmp_path / "state.safetensors", tmp_path / "latest"
     link.symlink_to(path)
-    save_state({"x": 1}, link)
+    save_state(_Custom({"x": 1}), link)
     assert link.is_symlink() and load_state(path) == {"x": 1}
 
 
@@ -1079,6 +1099,6 @@ def test_load_state_rejects_other_files(tmp_path):
 def test_state_files_without_safetensors(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "safetensors.numpy", None)
     with pytest.raises(ImportError, match=r"bayesianbandits\[safetensors\]"):
-        save_state({}, tmp_path / "state.safetensors")
+        save_state(_Custom({}), tmp_path / "state.safetensors")
     with pytest.raises(ImportError, match=r"bayesianbandits\[safetensors\]"):
         load_state(tmp_path / "state.safetensors")
