@@ -3,6 +3,8 @@
 import inspect
 import json
 import runpy
+import sys
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict
@@ -10,12 +12,16 @@ from typing import Any, Dict
 import numpy as np
 import pytest
 
+import bayesianbandits
 from bayesianbandits import policies
 
 FOLDER = Path(__file__).parents[1] / "conformance"
 generate = SimpleNamespace(**runpy.run_path(str(FOLDER / "generate.py")))
 changed = runpy.run_path(str(FOLDER / "changed.py"))["changed"]
 CASES = generate.load()
+sys.path.append(str(FOLDER))
+draws = import_module("generate_draws")
+DRAWS = draws.load()
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])
@@ -46,9 +52,46 @@ def test_every_policy_parameter_has_a_case_or_a_reason() -> None:
         assert public - covered <= set(exempt), language
 
 
+def _close(got: Any, want: Any) -> None:
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("case", DRAWS, ids=[case["id"] for case in DRAWS])
+def test_draws(case: Dict[str, Any]) -> None:
+    assert draws.digest(case) == case["sha256"]
+    decisions, answer = draws.run(case, draws.restore(case))
+    expect = dict(case["expect"])
+    assert answer.keys() == expect.keys()
+    if "covariance" in expect:
+        sd = np.sqrt(np.diag(expect["covariance"]))
+        scale = np.outer(sd, sd)
+        _close(answer.pop("covariance") / scale, expect.pop("covariance") / scale)
+    for key, value in expect.items():
+        if key in ("mean", "response", "samples"):
+            _close(answer[key], value)
+        else:
+            assert answer[key] == value
+    assert [d.keys() for d in decisions] == [d.keys() for d in case["decisions"]]
+    for ours, theirs in zip(decisions, case["decisions"]):
+        for key in theirs:
+            _close(ours[key], theirs[key])
+
+
+def test_every_model_has_a_draw_case() -> None:
+    public = {
+        name
+        for name in bayesianbandits.__all__
+        for item in [getattr(bayesianbandits, name)]
+        if hasattr(item, "_serving_state") and hasattr(item, "fit")
+    }
+    assert public and public <= {case["model"] for case in DRAWS}
+
+
 def test_every_recipe_is_recorded() -> None:
-    assert {r["id"] for r in generate.recipes()} <= {c["id"] for c in CASES}
-    assert len({c["id"] for c in CASES}) == len(CASES)
+    recipes = [*generate.recipes(), *(recipe for recipe, _ in draws.recipes())]
+    recorded = [case["id"] for case in CASES + DRAWS]
+    assert {recipe["id"] for recipe in recipes} <= set(recorded)
+    assert len(set(recorded)) == len(recorded)
 
 
 def test_changed_reports_edits_removals_and_exemptions() -> None:

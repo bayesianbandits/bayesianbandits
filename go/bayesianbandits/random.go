@@ -1,6 +1,9 @@
 package bayesianbandits
 
-import "math/rand/v2"
+import (
+	"math"
+	"math/rand/v2"
+)
 
 // decisions are the random choices a policy makes. Tests replay recorded ones.
 type decisions interface {
@@ -13,6 +16,17 @@ type decisions interface {
 	// weighted is k different indices, each drawn in proportion to the
 	// weights not drawn yet. At least k weights must be positive.
 	weighted(weights []float64, k int) []int
+}
+
+// variates are the random numbers a posterior draw is made of. Tests hand out
+// known ones.
+type variates interface {
+	// normals fills z with standard normals.
+	normals(z []float64)
+	chiSquare(df float64) float64
+	// gamma has rate 1.
+	gamma(shape float64) float64
+	dirichlet(concentration, out []float64)
 }
 
 type random struct{ *rand.Rand }
@@ -47,4 +61,60 @@ func pickByWeight(weights []float64, u float64) int {
 		}
 	}
 	return len(weights) - 1
+}
+
+func (r random) normals(z []float64) {
+	for i := range z {
+		z[i] = r.NormFloat64()
+	}
+}
+
+func (r random) chiSquare(df float64) float64 { return 2 * r.gamma(df/2) }
+
+func (r random) gamma(shape float64) float64 {
+	x, logScale := r.gammaParts(shape)
+	if logScale == 0 {
+		return x
+	}
+	return x * math.Exp(logScale)
+}
+
+// gammaParts is a gamma variate as x*exp(logScale), since one with a small
+// shape is often too small for a float64. Marsaglia and Tsang (2000).
+func (r random) gammaParts(shape float64) (x, logScale float64) {
+	if shape < 1 {
+		// a variate of shape+1 times a uniform to the power 1/shape
+		logScale = -r.ExpFloat64() / shape
+		shape++
+	}
+	d := shape - 1.0/3
+	c := 1 / math.Sqrt(9*d)
+	for {
+		z := r.NormFloat64()
+		v := 1 + c*z
+		if v <= 0 {
+			continue
+		}
+		v = v * v * v
+		if u := r.Float64(); u < 1-0.0331*z*z*z*z || math.Log(u) < z*z/2+d*(1-v+math.Log(v)) {
+			return d * v, logScale
+		}
+	}
+}
+
+func (r random) dirichlet(concentration, out []float64) {
+	largest := math.Inf(-1)
+	for i, shape := range concentration {
+		x, logScale := r.gammaParts(shape)
+		out[i] = math.Log(x) + logScale
+		largest = max(largest, out[i])
+	}
+	total := 0.0
+	for i, x := range out {
+		out[i] = math.Exp(x - largest)
+		total += out[i]
+	}
+	for i := range out {
+		out[i] /= total
+	}
 }

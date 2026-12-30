@@ -1,0 +1,15 @@
+[
+  {
+    "id": "draws-clipped-all",
+    "model": "Clipped",
+    "parameters": {"alpha": 2.0, "beta": 3.0},
+    "file": "clipped.safetensors",
+    "features": 2,
+    "rows": [
+      [[0, 1.0]]
+    ],
+    "sha256": "6c8c51c559847067eb84a61d34715b7559e46ae43ab9b70d58aa1b4c76f67349",
+    "decisions": [],
+    "expect": {"refused": true}
+  }
+]

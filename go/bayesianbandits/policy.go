@@ -1,9 +1,10 @@
 // Package bayesianbandits chooses arms the way the Python library
 // bayesianbandits does, for services that serve models Python trained.
 //
-// So far it holds the policies. Each takes one context's posterior draws,
-// samples[arm][draw], and returns the chosen arms by index. The answers in the
-// repository's conformance folder hold both languages to the same behaviour.
+// LoadLearner reads a model that Python wrote with save_state, and its Posterior
+// draws from it. A Policy takes one context's draws, samples[arm][draw], and
+// returns the chosen arms by index. The answers in the repository's conformance
+// folder hold both languages to the same behaviour.
 package bayesianbandits
 
 import (

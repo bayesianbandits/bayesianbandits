@@ -11,7 +11,8 @@ import (
 
 // mistakes are plausible errors, each one edit to the source. TestCases has to
 // fail with any of them in place, or the cases have a gap. The cases replay
-// random.go's choices, so its own mistakes are for the tests that count what it does.
+// random.go's choices, so its own mistakes are for the tests that count what it
+// does, and those in the draws for the draw cases and the tests around them.
 var mistakes = []struct{ name, file, right, wrong string }{
 	{"tie to the later arm", "policy.go", "!(score > bar)", "!(score >= bar)"},
 	{"tie in a slate to the later arm", "policy.go", "score > r.scores[at-1]", "score >= r.scores[at-1]"},
@@ -76,6 +77,57 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"explores the first arms only", "random.go", "r.Perm(n)[:k]", "r.Perm(k)"},
 	{"explores in runs", "random.go", "return r.Perm(n)[:k]", "p := r.Perm(n)[:k]; for i := range p { p[i] = (p[0] + i) % n }; return p"},
 	{"last arm never explored", "random.go", "r.IntN(below)", "r.IntN(max(1, below-1))"},
+
+	{"normals in place of a t", "gaussian.go", "if l.g.a == 0 {", "if true {"},
+	{"noise ratio inverted", "gaussian.go", "math.Sqrt(2 * l.g.b / chance", "math.Sqrt(1 / 2 / l.g.b * chance"},
+	{"half the degrees of freedom", "gaussian.go", "chance.chiSquare(2*l.g.a)", "chance.chiSquare(l.g.a)"},
+	{"one noise variance for a batch", "gaussian.go", "chance.normals(z)\n\tfor i, s := range spreads {\n\t\tz[i] *= s", "chance.normals(z)\n\tfor i := range spreads {\n\t\tz[i] *= spreads[0]"},
+	{"batches overwrite the first", "gaussian.go", "row = row[start : start+n]", "row = row[:n]"},
+	{"link ignored", "gaussian.go", "invert(l.g.link, row)", "_ = row"},
+	{"logit upside down", "gaussian.go", "math.Exp(-x)", "math.Exp(x)"},
+	{"log not limited", "gaussian.go", "math.Exp(min(max(x, -700), 700))", "math.Exp(x)"},
+	{"other features' mean ignored", "gaussian.go", "l.mean[r] += x * g.rest.mean", "_ = r"},
+	{"precision for a deviation", "gaussian.go", "s.Rest.Mean, 1/math.Sqrt(s.Rest.Precision)", "s.Rest.Mean, 1/s.Rest.Precision"},
+	{"rows of L in feature order", "gaussian.go", "l.known = append(l.known, l.g.rows[at])", "l.known = append(l.known, int32(at))"},
+	{"feature taken for the row before's", "gaussian.go", "if before[i].feature != feature {", "if before[i].feature < 0 {"},
+	{"repeated feature met anew", "gaussian.go", "index, met := indices[feature]", "index, met := indices[-1]"},
+	{"rows missed after a cancelled entry", "gaussian.go", "for _, i := range g.column(j)[1:] {\n\t\t\t\t\ts.marks", "for _, i := range g.column(j)[1:min(2, len(g.column(j)))] {\n\t\t\t\t\ts.marks"},
+	{"rows assumed marked", "gaussian.go", "if j != last+1 || !g.continues(j) {", "if j != last+1 {"},
+	{"next list taken for a shared one", "gaussian.go", " && len(g.column(j)) == len(g.column(j-1))-1", ""},
+	{"next list taken for a marked one", "gaussian.go", "if j != last+1 || !g.continues(j) {", "if j != last+1 || g.start[j] != g.start[last]+1 {"},
+	{"columns apart solved together", "gaussian.go", "j != int(s.reached[i+n-1])+1 || !g.continues(j)", "!g.continues(j)"},
+	{"columns with other rows solved together", "gaussian.go", "j != int(s.reached[i+n-1])+1 || !g.continues(j)", "j != int(s.reached[i+n-1])+1"},
+	{"first of four columns skipped", "gaussian.go", "for k := range n {\n\t\t\t\taddScaled(rows[n]", "for k := 1; k < n; k++ {\n\t\t\t\taddScaled(rows[n]"},
+	{"last of a draw's normals dropped", "gaussian.go", "for ; i < len(weights); i++ {", "for ; i+1 < len(weights); i++ {"},
+	{"columns share too much", "gaussian.go", "slices.Equal(column, g.column(j - 1)[1:])", "len(column) == len(g.column(j - 1)[1:])"},
+	{"other features in one arm only", "gaussian.go", "for _, q := range having[:i+1] {", "for _, q := range having[i:i+1] {"},
+	{"other features' cross term counted once", "gaussian.go", "n == 0 || (*having)[n-1].index != int32(r)", "n >= 0"},
+	{"other features all one", "gaussian.go", "known-1-int(e.index)", "known"},
+	{"half a covariance", "gaussian.go", "weights = weights[:r+1]", "weights = weights[:r]"},
+	{"root of a negative pivot", "gaussian.go", "if left > 0 {", "if true {"},
+	{"twin arms' column kept", "gaussian.go", "\t\t\t\trow[j] = 0\n\t\t\t}\n\t\t}\n\t\tleft", "\t\t\t}\n\t\t}\n\t\tleft"},
+	{"scratch space left dirty", "gaussian.go", "\tclear(s.cells)\n", ""},
+	{"marks left behind", "gaussian.go", "s.marks[w] &= s.marks[w] - 1", "s.marks[w] &= s.marks[w] - 1; if len(s.reached) == 9 { break }"},
+	{"L solved without its diagonal", "gaussian.go", "scale(rows[n], 1/values[n][0])", "scale(rows[n], 1)"},
+	{"a solve per draw when rows are fewer", "gaussian.go", "size < min(len(l.known), len(l.mean))", "size < 0"},
+
+	{"scale for a rate", "grouped.go", "chance.gamma(p[0]) / p[1]", "chance.gamma(p[0]) * p[1]"},
+	{"unseen group has the first group's posterior", "grouped.go", "out[i] = m.prior", "out[i] = m.groups[1]"},
+	{"every group has the first one's posterior", "grouped.go", "m.groups[key] = values[i*n : (i+1)*n]", "m.groups[key] = values[i*0 : n]"},
+	{"every draw in the first place", "grouped.go", "out[i][draw*n:(draw+1)*n]", "out[i][draw*0:n]"},
+	{"whole groups rounded together", "grouped.go", "math.Abs(key) >= 1<<53", "math.Abs(key) > 1<<53"},
+
+	{"custom learner drawn as a normal", "learner.go", "if block == nil {\n\t\treturn", "if block == nil {\n\t\tblock = new(struct{ V int }); block.V = 1\n\t}\n\tif false {\n\t\treturn"},
+	{"last buffer read past the end", "safetensors.go", "x.chunk[:min(len(x.chunk), x.left*x.width)]", "x.chunk"},
+	{"buffer not refilled", "safetensors.go", "if x.err == nil {\n\t\t\t_, x.err", "if x.err == nil && x.from != nil {\n\t\t\tdefer func() { x.from = nil }()\n\t\t\t_, x.err"},
+	{"cut-off file read as zeros", "safetensors.go", "|| t.Span[1] > size-start {", "{"},
+
+	{"small shape without its power", "random.go", "logScale = -r.ExpFloat64() / shape", "logScale = -r.ExpFloat64()"},
+	{"shape off by a third", "random.go", "d := shape - 1.0/3", "d := shape"},
+	{"squeeze too wide", "random.go", "1-0.0331*z*z*z*z", "1-0.00331*z*z*z*z"},
+	{"chi-square of twice the degrees", "random.go", "2 * r.gamma(df/2)", "2 * r.gamma(df)"},
+	{"classes not normalised", "random.go", "out[i] /= total", "out[i] /= 1"},
+	{"small classes underflow", "random.go", "math.Exp(x - largest)", "math.Exp(x)"},
 }
 
 func TestMistakesAreCaught(t *testing.T) {
@@ -105,8 +157,11 @@ func TestMistakesAreCaught(t *testing.T) {
 				}
 			}
 			test := "TestCases"
-			if m.file == "random.go" {
-				test = "Test(PicksFollowProbabilities|RandomSlates)"
+			switch m.file {
+			case "random.go":
+				test = "Test(PicksFollowProbabilities|RandomSlates|RandomVariates)"
+			case "gaussian.go", "grouped.go", "learner.go", "safetensors.go":
+				test = "Test(DrawCases|EveryDraw.*|OneDraw.*|DependentRows|LongTensors|Damaged.*|CutOff.*)"
 			}
 			out, err := exec.Command("go", "test", "-count=1", "-vet=off", "-timeout=60s", "-overlay", overlay, "-run", "^"+test+"$", ".").CombinedOutput()
 			if err == nil {

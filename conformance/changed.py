@@ -49,8 +49,8 @@ def main(ref: str) -> int:
     old = {name: _git("show", f"{ref}:{name}") for name in files if ".json" in name}
     support = [text for name, text in old.items() if name.endswith("support.json")]
     lines = changed(
-        [c for n, t in old.items() if "/policies/" in n for c in json.loads(t)],
-        [c for p in FOLDER.glob("policies/*.json") for c in json.loads(p.read_text())],
+        [c for n, t in old.items() if "support" not in n for c in json.loads(t)],
+        [c for p in FOLDER.glob("*/*.json") for c in json.loads(p.read_text())],
         json.loads(support[0]) if support else {},
         json.loads((FOLDER / "support.json").read_text()),
     )
