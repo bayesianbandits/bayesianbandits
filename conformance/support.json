@@ -1,0 +1,5 @@
+{
+  "go": {
+    "EXP3A.ix_gamma": "only update() reads it, and the Go module does not learn"
+  }
+}
