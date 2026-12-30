@@ -114,6 +114,10 @@ def test_every_recipe_is_recorded() -> None:
     recorded = [case["id"] for case in CASES + DRAWS + AGENTS]
     assert {recipe["id"] for recipe in recipes} <= set(recorded)
     assert len(set(recorded)) == len(recorded)
+    cases = {case["id"]: case for case in DRAWS + AGENTS}
+    for recipe, _ in trained:
+        case = cases[recipe["id"]]
+        assert {k: case.get(k) for k in recipe} == json.loads(json.dumps(recipe))
 
 
 def test_changed_reports_edits_removals_and_exemptions() -> None:

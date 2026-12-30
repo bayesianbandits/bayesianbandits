@@ -66,9 +66,9 @@ A language loads the case's file and draws at its rows. `src/bayesianbandits/_sa
 
 For the Gaussian models, `expect` has the `mean` and `covariance` of the rows' scores, which come before the inverse `link`, and the `response` at the mean, which comes after it. Languages may use their normals in different ways, so a case records none. Set each normal in turn to 1 and the others to 0, and what that adds to the mean multiplies out to the exact covariance. With a `chi_square` decision, the covariance is for that value of it.
 
-For the Gamma and Dirichlet models, `expect` has `samples[row][draw]`. The decisions go through the draws of the first row, then of the next. A `gamma` has rate 1 and the `shape` recorded with it.
+For the Gamma and Dirichlet models, `expect` has `samples[row][draw]`, and for Dirichlet also the labels of its `classes`, in the order of a draw's probabilities. The decisions go through the draws of the first row, then of the next. A `gamma` has rate 1 and the `shape` recorded with it.
 
-Means, covariances and samples must match to 1e-9, a covariance relative to the two standard deviations. A test should also take the rows two at a time: a mistake in which parts of the factor a feature needs is hidden when the other rows need them too.
+Means, covariances and samples must match to 1e-9, a covariance to that times the two standard deviations. A test should also take the rows two at a time: a mistake in which parts of the factor a feature needs is hidden when the other rows need them too.
 
 The recorded numbers are rounded, so use them as they are: a `dirichlet` may not add up to exactly 1.
 
@@ -99,11 +99,11 @@ The rewards are
 - `spread`: the draw over the total of all contexts in that draw, for that arm
 - `class`: the probability of class 1, plus twice that of class 2
 
-Arms that share a Gaussian learner share its draws, whatever the policy. Python draws each arm separately when neither the policy nor the reward compares arms within a draw, which is faster and gives each arm the same distribution, so its picks vary more between pulls.
+Arms that share a Gaussian learner share its draws, whatever the policy. When neither the policy nor the reward compares arms within a draw, Python draws for each arm and context separately. That is faster and gives each the same distribution, but its picks vary more between pulls.
 
-The contexts of a pull share the draws too, so two that are the same get the same arm. When a policy decides from many draws and there is no reward function, contexts can also have draws of their own: nothing compares them, and it takes less memory.
+The contexts of a pull share a Gaussian learner's draws too, so ThompsonSampling picks the same arm in two that are the same. No case pulls that way, so it needs a test of its own. Gamma and Dirichlet models draw for each row separately. When a policy decides from many draws and there is no reward function, contexts can also have draws of their own: nothing compares them, and it takes less memory. Only a case without a `policy` still needs the draws they share.
 
-The deciding draws come first, all of one arm's before the next arm's, and within an arm those of one context before the next. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last.
+The deciding draws come first, all of one arm's before the next arm's, and within an arm those of one context before the next. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last. No case with several contexts has such choices, so their order between contexts is free.
 
 A case without a `policy` has Gaussian learners. Its `expect` is the `mean` and `covariance` of the rewards a policy is given, found as in a draw case. With several contexts, these have the first arm's reward in each of them, then the next arm's. Learners take turns with the normals, so arms with their own learner have no covariance. There is one `chi_square` for each learner that needs one.
 
