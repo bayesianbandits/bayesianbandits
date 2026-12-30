@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -120,7 +121,7 @@ func TestDrawCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fmt.Sprint(learner.Classes()) != fmt.Sprint(c.Expect.Classes) {
+			if !reflect.DeepEqual(learner.Classes(), c.Expect.Classes) {
 				t.Errorf("classes %v, want %v", learner.Classes(), c.Expect.Classes)
 			}
 			for _, sparse := range []bool{true, false} {
@@ -195,12 +196,14 @@ type noChance struct{ *known }
 func (noChance) normals(z []float64) { clear(z) }
 
 func compareResponse(t *testing.T, c drawCase, l *gaussianLaw) {
-	out := newTable(len(c.Rows), 2)
-	l.fill(out, 2, noChance{&known{t: t, c: c}})
-	for i, want := range c.Expect.Response {
-		for _, got := range out[i] {
-			if !within(got, want, 0) && math.Abs(got-want) > 1e-300 {
-				t.Errorf("row %d has response %v, want %v", i, got, want)
+	for _, size := range []int{1, 2} {
+		out := newTable(len(c.Rows), size)
+		l.fill(out, size, noChance{&known{t: t, c: c}})
+		for i, want := range c.Expect.Response {
+			for _, got := range out[i] {
+				if !within(got, want, 0) && math.Abs(got-want) > 1e-300 {
+					t.Errorf("row %d has response %v, want %v", i, got, want)
+				}
 			}
 		}
 	}
@@ -339,6 +342,15 @@ func TestSamplesFollowThePosterior(t *testing.T) {
 	}
 }
 
+func TestExtendClearsItsRow(t *testing.T) {
+	s := &solver{columns: 3, cells: []float64{4, 4, 4, 4, 4, 4}[:0]}
+	for range 2 {
+		if row := s.extend(); !slices.Equal(row, make([]float64, 3)) {
+			t.Errorf("a new row holds %v", row)
+		}
+	}
+}
+
 func TestOneDrawTakesOneSolve(t *testing.T) {
 	c, learner := findCase(t, "draws-nig-few")
 	p, err := learner.Posterior(c.rows(true))
@@ -353,32 +365,302 @@ func TestOneDrawTakesOneSolve(t *testing.T) {
 			t.Errorf("%d draws: a solve per row %v", size, reduced)
 		}
 	}
+	// features outside the factor take no solve, but a root of many rows does work
+	rows := make([]Row, 20)
+	for i := range rows {
+		rows[i] = Row{Values: make([]float64, 30)}
+		rows[i].Values[i], rows[i].Values[i+1] = 1, 1
+	}
+	if p, err = independent(t).Posterior(rows); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Sample(1, rand.New(rand.NewPCG(1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if p.law.(*gaussianLaw).root != nil {
+		t.Error("made a root for one draw")
+	}
 }
 
-// TestDependentRows factorizes covariances of more rows than features, whose
-// pivots are rounding errors once the features run out.
-func TestDependentRows(t *testing.T) {
-	rng := rand.New(rand.NewPCG(5, 6))
-	for range 3000 {
-		rows, features := 3+rng.IntN(20), 1+rng.IntN(3)
-		b, c := newTable(rows, features), newTable(rows, rows)
-		for i := range b {
-			for k := range b[i] {
-				b[i][k] = rng.NormFloat64()
-			}
-			for j := range i + 1 {
-				c[i][j] = dot(b[i], b[j])
+// TestWeightsTakeLittleMemory has far more features than draws.
+func TestWeightsTakeLittleMemory(t *testing.T) {
+	rows := make([]Row, 200)
+	for i := range rows {
+		for f := range 80 {
+			rows[i].Features = append(rows[i].Features, 40*i+f)
+			rows[i].Values = append(rows[i].Values, 1)
+		}
+	}
+	p, err := independent(t).Posterior(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chance := &longest{known: &known{t: t}}
+	out := newTable(200, 199)
+	p.law.fill(out, 199, chance)
+	if weights := 8040 * chance.most; weights > 2*weightCells {
+		t.Errorf("held %d weights at a time", weights)
+	}
+	for r, row := range out {
+		for i, x := range row {
+			if !within(x, 80*math.Sqrt(0.5), 80) {
+				t.Fatalf("row %d has %v in draw %d", r, x, i)
 			}
 		}
-		factorize(c)
-		for i := range b {
-			for j := range i + 1 {
-				got, want := dot(c[i][:j+1], c[j][:j+1]), dot(b[i], b[j])
-				if math.Abs(got-want) > 1e-9*math.Sqrt(dot(b[i], b[i])*dot(b[j], b[j])) {
-					t.Fatalf("%d rows of %d features: covariance %v, want %v", rows, features, got, want)
+	}
+}
+
+// longest finds the most normals asked for at a time. All of them are 1.
+type longest struct {
+	*known
+	most int
+}
+
+func (l *longest) normals(z []float64) {
+	l.most = max(l.most, len(z))
+	for i := range z {
+		z[i] = 1
+	}
+}
+
+func TestFoldKeepsSmallDifferences(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	for i := range 3000 {
+		columns, rows := 1+rng.IntN(12), rng.IntN(15)
+		if i%1500 == 0 { // more than fold takes at a time
+			columns, rows = 50, 1500
+		}
+		s := &solver{columns: columns}
+		all := newTable(columns, columns) // a diagonal, and the table below it
+		root := newTable(columns, columns)
+		for i := range all {
+			all[i][i] = float64(rng.IntN(2)) * rng.NormFloat64()
+			root[i][i] = math.Abs(all[i][i])
+		}
+		apart := math.Pow(10, -float64(rng.IntN(18)))
+		if rows > 15 {
+			apart = 1
+		}
+		for range rows {
+			if rows < 15 && rng.IntN(5) == 0 { // folding what there is so far changes nothing
+				s.fold(root)
+			}
+			row := s.extend()
+			for i := range row {
+				if row[i] = rng.NormFloat64(); i > 0 && rng.IntN(3) > 0 {
+					row[i] = row[rng.IntN(i)] + apart*row[i]
+				}
+			}
+			all = append(all, slices.Clone(row))
+		}
+		s.fold(root)
+		for range 5 {
+			weights, limit := make([]float64, columns), 0.0
+			for i := range weights {
+				weights[i] = float64(rng.IntN(5) - 2)
+			}
+			length := func(rows [][]float64, transposed bool) float64 {
+				total := 0.0
+				for i := range rows {
+					sum := 0.0
+					for k, w := range weights {
+						if transposed {
+							sum += w * rows[k][i]
+						} else {
+							sum += w * rows[i][k]
+						}
+						limit += math.Abs(w)
+					}
+					total = math.Hypot(total, sum)
+				}
+				return total
+			}
+			if got, want := length(root, true), length(all, false); math.Abs(got-want) > 1e-14*(1+limit) {
+				t.Fatalf("%d rows, %g apart: weighted by %v the deviation is %v, want %v", rows, apart, weights, got, want)
+			}
+		}
+	}
+}
+
+// independent is a model whose weights all have mean 0 and precision 2.
+func independent(t testing.TB) *Learner {
+	_, learner := findCase(t, "draws-normal-unfitted-few")
+	return learner
+}
+
+// unitDraws gives each row a column of a root of the covariance in each draw.
+func unitDraws(t *testing.T, learner *Learner, rows []Row, root bool) [][]float64 {
+	p, err := learner.Posterior(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := p.law.(*gaussianLaw)
+	if root {
+		out := newTable(len(rows), batch) // in one batch, more than there are rows
+		l.reduce()
+		l.fillFromRoot(out, batch, &known{t: t})
+		return out
+	}
+	draws := len(l.known) + l.others + 1
+	out := newTable(len(rows), draws)
+	l.fillFromWeights(out, draws, &known{t: t})
+	return out
+}
+
+// TestNearlyEqualRows has an arm that depends on the small difference between
+// two others.
+func TestNearlyEqualRows(t *testing.T) {
+	learner := independent(t)
+	for k := range 60 {
+		apart := math.Pow(10, float64(k)/6-10)
+		rows := []Row{
+			{Values: []float64{1, 0, 0, 0}},
+			{Values: []float64{1, apart, 0, 0}},
+			{Values: []float64{0, 1, 0.1, 0.1}},
+			{Values: []float64{0, 1, 0.1, 0.1}},
+		}[:3+k%2]
+		for _, root := range []bool{true, false} {
+			out := unitDraws(t, learner, rows, root)
+			difference := make([]float64, len(out[0]))
+			for i := range difference {
+				difference[i] = out[1][i] - out[0][i]
+			}
+			if got := math.Sqrt(2 * dot(difference, difference)); math.Abs(got/apart-1) > 1e-5 {
+				t.Errorf("rows %g apart: their difference has deviation %g", apart, got)
+			}
+			for r, want := range []float64{1, 1 + apart*apart, 1.02, 1.02}[:len(out)] {
+				if got := 2 * dot(out[r], out[r]); !within(got, want, 1) {
+					t.Errorf("rows %g apart: row %d has variance %v, want %v", apart, r, got, want)
 				}
 			}
 		}
+	}
+}
+
+// TestIndependentFeatures compares covariances with the rows' own products, for
+// features that one row, some rows or every row has. The larger ones take more
+// than one fold.
+func TestIndependentFeatures(t *testing.T) {
+	learner := independent(t)
+	rng := rand.New(rand.NewPCG(7, 8))
+	for i := range 300 {
+		n, features := 1+rng.IntN(8), 1+rng.IntN(30)
+		if i%100 == 0 {
+			n, features = 60, 1500
+		}
+		rows, full := make([]Row, n), newTable(n, features)
+		for r := range rows {
+			for f := range features {
+				if have := rng.IntN(4); f%4 == 0 || f%4 == 1 && have == 0 || f%4 == 2 && r == f%n {
+					full[r][f] = rng.NormFloat64()
+				}
+			}
+			if rows[r] = (Row{Values: full[r]}); rng.IntN(2) == 0 {
+				rows[r] = shuffled(rng, full[r])
+			}
+		}
+		for _, root := range []bool{true, false} {
+			if !root && features > 300 {
+				continue // unitDraws needs all its draws in one batch
+			}
+			out := unitDraws(t, learner, rows, root)
+			for r := range out {
+				for q := range r + 1 {
+					got, want := 2*dot(out[r], out[q]), dot(full[r], full[q])
+					if math.Abs(got-want) > 1e-12*(1+math.Sqrt(dot(full[r], full[r])*dot(full[q], full[q]))) {
+						t.Fatalf("%d rows of %d features: rows %d and %d have covariance %v, want %v", n, features, r, q, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// shuffled is a row with its features in any order, some of them in two parts.
+func shuffled(rng *rand.Rand, values []float64) Row {
+	row := Row{Features: []int{}}
+	for _, f := range rng.Perm(len(values)) {
+		if x := values[f]; rng.IntN(3) == 0 {
+			row.Features = append(row.Features, f, f)
+			row.Values = append(row.Values, 2*x, -x)
+		} else if x != 0 {
+			row.Features = append(row.Features, f)
+			row.Values = append(row.Values, x)
+		}
+	}
+	return row
+}
+
+// noNoise is a chi-square of so few degrees of freedom that it rounds to zero.
+type noNoise struct{ *counting }
+
+func (noNoise) chiSquare(float64) float64 { return 0 }
+
+func TestSpreads(t *testing.T) {
+	l := &gaussianLaw{g: &gaussian{a: 0.01, b: 2}}
+	for square, want := range map[float64]float64{2: math.Sqrt2, 1e-20: 2e10, 0: 2 / math.Sqrt(5e-324)} {
+		chance := &known{t: t, c: drawCase{Decisions: []decision{{DF: 0.02, ChiSquare: square}}}}
+		if got := l.spreads(make([]float64, 1), chance)[0]; math.Abs(got/want-1) > 1e-9 {
+			t.Errorf("a chi-square of %v spreads by %v, want %v", square, got, want)
+		}
+	}
+}
+
+func TestNoiseStaysFinite(t *testing.T) {
+	c, learner := findCase(t, "draws-nig-few")
+	rows := append(c.rows(true), Row{Features: []int{}})
+	for _, size := range []int{1, 200} {
+		p, err := learner.Posterior(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := newTable(len(rows), size)
+		p.law.fill(out, size, noNoise{&counting{}})
+		for r, row := range out {
+			for _, x := range row {
+				if math.IsNaN(x) || math.IsInf(x, 0) || r == len(c.Rows) && x != 0 {
+					t.Fatalf("%d draws: row %d drew %v", size, r, x)
+				}
+			}
+		}
+	}
+}
+
+// TestSampleIsWhole holds Sample to what the cases check, and keeps its rows
+// apart.
+func TestSampleIsWhole(t *testing.T) {
+	for _, id := range []string{"draws-dirichlet-all", "draws-gamma-all", "draws-normal-few"} {
+		c, learner := findCase(t, id)
+		p, err := learner.Posterior(c.rows(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const size = 3
+		got, err := p.Sample(size, rand.New(rand.NewPCG(1, 2)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := newTable(len(c.Rows), size*max(1, len(learner.Classes())))
+		p.law.fill(want, size, random{rand.New(rand.NewPCG(1, 2))})
+		_ = append(got[0], 9)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: drew %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestRepeatedFeatureAddsUp(t *testing.T) {
+	_, learner := findCase(t, "draws-gamma-all")
+	draw := func(row Row) string {
+		p, err := learner.Posterior([]Row{row})
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples, err := p.Sample(1, rand.New(rand.NewPCG(1, 2)))
+		return fmt.Sprint(samples, err)
+	}
+	if got, want := draw(Row{[]int{0, 0}, []float64{1.5, 1}}), draw(Row{Values: []float64{2.5}}); got != want {
+		t.Errorf("group 1.5 + 1 drew %v, group 2.5 %v", got, want)
 	}
 }
 
@@ -440,6 +722,8 @@ func TestBadRows(t *testing.T) {
 		"too few features":        {normal, []Row{{nil, make([]float64, 11)}}},
 		"grouped by two features": {gamma, []Row{{nil, []float64{1, 2}}}},
 		"grouped by feature 1":    {gamma, []Row{{[]int{1}, []float64{1}}}},
+		"empty":                   {unfitted, []Row{{}}},
+		"of two lengths":          {unfitted, []Row{{nil, []float64{1, 2}}, {nil, []float64{1}}}},
 	} {
 		if _, err := c.learner.Posterior(c.rows); err == nil {
 			t.Errorf("%s: no error", name)
@@ -470,7 +754,7 @@ func gammaBelow(shape, x float64) float64 {
 }
 
 func TestRandomVariates(t *testing.T) {
-	rng := random{rand.New(rand.NewPCG(3, 4))}
+	var rng random
 	const n = 100_000
 	// Kolmogorov-Smirnov: the largest gap passes this once in 10,000 times
 	limit := 2.23 / math.Sqrt(n)
@@ -484,6 +768,7 @@ func TestRandomVariates(t *testing.T) {
 				return out[1] * rng.gamma(shape+1.7)
 			},
 		} {
+			rng = random{rand.New(rand.NewPCG(3, 4))}
 			x := make([]float64, n)
 			for i := range x {
 				x[i] = draw()
@@ -502,6 +787,7 @@ func TestRandomVariates(t *testing.T) {
 		}
 	}
 	// every gamma underflows, and one class still wins
+	rng = random{rand.New(rand.NewPCG(3, 4))}
 	first := 0.0
 	for range n {
 		var out [2]float64

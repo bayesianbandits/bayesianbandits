@@ -46,10 +46,14 @@ func checkSamples(samples [][]float64, topK int) (int, error) {
 			return 0, fmt.Errorf("bayesianbandits: arm %d has %d draws, arm 0 has %d", arm, len(row), len(samples[0]))
 		}
 	}
+	return min(max(topK, 1), len(samples)), checkTopK(topK)
+}
+
+func checkTopK(topK int) error {
 	if topK < 0 {
-		return 0, fmt.Errorf("bayesianbandits: topK must be 0 or more, got %d", topK)
+		return fmt.Errorf("bayesianbandits: topK must be 0 or more, got %d", topK)
 	}
-	return min(max(topK, 1), len(samples)), nil
+	return nil
 }
 
 func checkCount(samples int) error {
@@ -140,7 +144,8 @@ func newTable(rows, columns int) [][]float64 {
 func split(cells []float64, rows, columns int) [][]float64 {
 	out := make([][]float64, rows)
 	for i := range out {
-		out[i] = cells[i*columns : (i+1)*columns]
+		// appending to a row must not reach the next one
+		out[i] = cells[i*columns : (i+1)*columns : (i+1)*columns]
 	}
 	return out
 }

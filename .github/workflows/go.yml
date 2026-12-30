@@ -8,12 +8,16 @@ on:
 
 jobs:
   test:
-    name: Go tests (${{ matrix.os }})
+    name: Go tests (${{ matrix.os }}, Go ${{ matrix.go }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         # arm64 fuses multiply-adds, so it rounds differently
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        go: [stable]
+        include:
+          - os: ubuntu-latest
+            go: "1.22" # what go.mod asks for
     defaults:
       run:
         working-directory: go/bayesianbandits
@@ -22,7 +26,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version: ${{ matrix.go }}
           cache: false
 
       - name: Format and vet

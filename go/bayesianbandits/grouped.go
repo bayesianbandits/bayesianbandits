@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -27,7 +28,7 @@ func newGamma(file *tensorFile, state json.RawMessage) (*gammaModel, error) {
 		}
 		Posterior *struct {
 			V           int
-			Groups      []json.Number
+			Groups      []json.RawMessage
 			Alpha, Beta reference
 		}
 	}
@@ -64,12 +65,12 @@ func newDirichlet(file *tensorFile, state json.RawMessage) (*dirichletModel, []a
 	var s struct {
 		Prior struct {
 			V       int
-			Classes []any
+			Classes []json.RawMessage
 			Alpha   reference
 		}
 		Posterior *struct {
 			V      int
-			Groups []json.Number
+			Groups []json.RawMessage
 			Alpha  reference
 		}
 	}
@@ -86,7 +87,13 @@ func newDirichlet(file *tensorFile, state json.RawMessage) (*dirichletModel, []a
 	if len(prior) == 0 || len(prior) != len(s.Prior.Classes) {
 		return nil, nil, fmt.Errorf("%d classes and %d concentrations", len(s.Prior.Classes), len(prior))
 	}
-	var groups []json.Number
+	classes := make([]any, len(prior))
+	for i, text := range s.Prior.Classes {
+		if err := readLabel(text, &classes[i]); err != nil {
+			return nil, nil, fmt.Errorf("class %w", err)
+		}
+	}
+	var groups []json.RawMessage
 	var values []float64
 	if s.Posterior != nil {
 		groups = s.Posterior.Groups
@@ -100,11 +107,11 @@ func newDirichlet(file *tensorFile, state json.RawMessage) (*dirichletModel, []a
 		}
 	}
 	m, err := newGrouped(prior, groups, values)
-	return &dirichletModel{m}, s.Prior.Classes, err
+	return &dirichletModel{m}, classes, err
 }
 
 // newGrouped gives each group its row of values, which must all be positive.
-func newGrouped(prior []float64, groups []json.Number, values []float64) (grouped, error) {
+func newGrouped(prior []float64, groups []json.RawMessage, values []float64) (grouped, error) {
 	n := len(prior)
 	m := grouped{make(map[float64][]float64, len(groups)), prior}
 	if len(values) != n*len(groups) {
@@ -114,11 +121,18 @@ func newGrouped(prior []float64, groups []json.Number, values []float64) (groupe
 		return m, err
 	}
 	for i, group := range groups {
-		key, err := strconv.ParseFloat(group.String(), 64)
-		if err != nil {
-			return m, fmt.Errorf("group %s: %w", group, err)
+		text := string(group)
+		switch text { // Python's True is a 1 to it too
+		case "true":
+			text = "1"
+		case "false":
+			text = "0"
 		}
-		if rounded(group.String(), key) {
+		key, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return m, fmt.Errorf("group %w", err)
+		}
+		if rounded(text, key) {
 			return m, fmt.Errorf("group %s is too large", group)
 		}
 		if _, repeated := m.groups[key]; repeated {
@@ -129,10 +143,26 @@ func newGrouped(prior []float64, groups []json.Number, values []float64) (groupe
 	return m, nil
 }
 
-// rounded is whether x may be a neighbour of the whole number in text. Python
-// tells those this large apart, and a float64 does not.
+// readLabel reads an arm's token or a class. It fails rather than make another
+// one of a whole number.
+func readLabel[T any](text json.RawMessage, label *T) error {
+	// null leaves a T that cannot be nil as it was, and a list cannot be a key
+	if any(*label) != nil && string(text) == "null" || text[0] == '[' || text[0] == '{' {
+		return fmt.Errorf("%s is not a %T", text, *label)
+	}
+	if err := json.Unmarshal(text, label); err != nil {
+		return fmt.Errorf("%s: %w", text, err)
+	}
+	if x := reflect.ValueOf(*label); x.IsValid() && x.CanFloat() && rounded(string(text), x.Float()) {
+		return fmt.Errorf("%s is too large for a %T", text, *label)
+	}
+	return nil
+}
+
+// rounded is whether x is not the whole number in text but one near it. Python's
+// can have any number of digits.
 func rounded(text string, x float64) bool {
-	return !strings.ContainsAny(text, ".eE") && math.Abs(x) >= 1<<53
+	return !strings.ContainsAny(text, ".eE") && strconv.FormatFloat(x, 'f', 0, 64) != text
 }
 
 func checkPositive(parameters ...float64) error {

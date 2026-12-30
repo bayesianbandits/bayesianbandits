@@ -1,6 +1,7 @@
 package bayesianbandits
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,23 +178,28 @@ func (g *byFeature) Swap(i, j int) {
 }
 
 // gaussianLaw is the distribution of rows of features times the weights. Its
-// draws come from whichever takes the fewest solves with L: one per draw, one
-// per row, or one per feature of L the rows have between them.
+// draws take one solve with L each, or if that is fewer, one for each row or for
+// each feature of L the rows have between them.
 type gaussianLaw struct {
 	g    *gaussian
 	mean []float64 // of each row, before the link
 
-	// Row r is entries[ends[r-1]:ends[r]]. A feature's index counts from 0
-	// for those of L, whose rows are known, and from -1 down for the rest.
+	// Row r is entries[ends[r-1]:ends[r]], with the features of every row in
+	// one order. A feature's index counts from 0 for those of L, whose rows are
+	// known, and from -1 down for the rest.
 	entries []entry
 	ends    []int
 	known   []int32
 	others  int
 
 	// root times standard normals has the rows' covariance. It is made when
-	// first needed, and row r of a lower one ends after column r.
+	// first needed, and row r of a lower one ends after column r. twins is for
+	// a lower one, which leaves out a row that is the same as an earlier one:
+	// twins[r] is the first of them. Their draws have to be equal, or rounding
+	// decides between arms that are alike.
 	root  [][]float64
 	lower bool
+	twins []int
 }
 
 type entry struct {
@@ -204,56 +210,107 @@ type entry struct {
 func (g *gaussian) at(rows []Row) (law, error) {
 	l := &gaussianLaw{g: g, mean: make([]float64, len(rows)), ends: make([]int, len(rows))}
 	total := 0
-	for _, row := range rows {
+	width := g.width // of rows with every feature
+	for r, row := range rows {
 		total += len(row.Values)
+		if row.Features != nil {
+			continue
+		}
+		if len(row.Values) == 0 {
+			return nil, fmt.Errorf("row %d is empty", r)
+		}
+		if width < 0 {
+			width = len(row.Values)
+		}
+		if len(row.Values) != width {
+			return nil, fmt.Errorf("row %d has %d features, not %d", r, len(row.Values), width)
+		}
 	}
 	l.entries = make([]entry, 0, total)
-	indices := make(map[int]int32)
+	type place struct{ index, met int32 } // met counts the features met before
+	places := make(map[int]place)
 	// arms tend to have the same feature in the same place
 	var before []struct {
 		feature int
-		index   int32
+		place
 	}
+	ordered := true
 	for r, row := range rows {
-		if row.Features == nil && g.width >= 0 && len(row.Values) != g.width {
-			return nil, fmt.Errorf("row %d has %d features, and the model has %d", r, len(row.Values), g.width)
-		}
+		last := int32(-1)
 		for i, x := range row.Values {
 			feature := i
 			if row.Features != nil {
 				feature = row.Features[i]
 			}
 			if feature < 0 || g.width >= 0 && feature >= g.width {
-				return nil, fmt.Errorf("row %d has feature %d, and the model has %d", r, feature, g.width)
+				return nil, fmt.Errorf("row %d has feature %d, which the model does not", r, feature)
 			}
 			if i == len(before) {
 				before = append(before, struct {
 					feature int
-					index   int32
-				}{-1, 0})
+					place
+				}{feature: -1})
 			}
 			if x == 0 {
 				continue
 			}
 			if before[i].feature != feature {
-				index, met := indices[feature]
-				if !met {
-					index = l.meet(feature)
-					indices[feature] = index
+				at, known := places[feature]
+				if !known {
+					at.met = int32(len(places))
+					at.index = l.meet(feature)
+					places[feature] = at
 				}
-				before[i].feature, before[i].index = feature, index
+				before[i].feature, before[i].place = feature, at
 			}
-			index := before[i].index
-			l.entries = append(l.entries, entry{index, x})
-			if index >= 0 {
-				l.mean[r] += x * g.mean[l.known[index]]
-			} else {
-				l.mean[r] += x * g.rest.mean
-			}
+			ordered = ordered && before[i].met > last
+			last = before[i].met
+			l.entries = append(l.entries, entry{before[i].index, x})
 		}
 		l.ends[r] = len(l.entries)
 	}
+	if !ordered {
+		l.order()
+	}
+	for r := range rows {
+		for _, e := range l.row(r) {
+			if e.index >= 0 {
+				l.mean[r] += e.value * g.mean[l.known[e.index]]
+			} else {
+				l.mean[r] += e.value * g.rest.mean
+			}
+		}
+	}
 	return l, nil
+}
+
+// order sorts every row and adds up a feature it has twice, so that rows that
+// are the same look the same.
+func (l *gaussianLaw) order() {
+	kept, start := l.entries[:0], 0
+	for r, end := range l.ends {
+		row := l.entries[start:end]
+		slices.SortFunc(row, func(a, b entry) int {
+			return cmp.Or(cmp.Compare(a.index, b.index), cmp.Compare(a.value, b.value))
+		})
+		for i := 0; i < len(row); {
+			e, lost := row[i], 0.0 // to rounding, so that 0.1 + 0.2 - 0.1 - 0.2 is 0
+			for i++; i < len(row) && row[i].index == e.index; i++ {
+				x, sum := row[i].value, e.value+row[i].value
+				if math.Abs(x) > math.Abs(e.value) {
+					lost += x - sum + e.value
+				} else {
+					lost += e.value - sum + x
+				}
+				e.value = sum
+			}
+			if e.value += lost; e.value != 0 {
+				kept = append(kept, e)
+			}
+		}
+		l.ends[r], start = len(kept), end
+	}
+	l.entries = kept
 }
 
 // meet gives a feature its index.
@@ -274,7 +331,11 @@ func (l *gaussianLaw) row(r int) []entry {
 }
 
 func (l *gaussianLaw) fill(out [][]float64, size int, chance variates) {
-	if l.root == nil && size < min(len(l.known), len(l.mean)) {
+	solves := len(l.mean) // that reduce would take
+	if l.fewFeatures() {
+		solves = len(l.known)
+	}
+	if l.root == nil && size < solves {
 		l.fillFromWeights(out, size, chance)
 	} else {
 		if l.root == nil {
@@ -308,7 +369,9 @@ func (l *gaussianLaw) spreads(out []float64, chance variates) []float64 {
 		return nil
 	}
 	for i := range out {
-		out[i] = math.Sqrt(2 * l.g.b / chance.chiSquare(2*l.g.a))
+		// with few degrees of freedom it can round to zero
+		square := max(chance.chiSquare(2*l.g.a), math.SmallestNonzeroFloat64)
+		out[i] = math.Sqrt2 * math.Sqrt(l.g.b) / math.Sqrt(square)
 	}
 	return out
 }
@@ -321,33 +384,40 @@ func scaledNormals(z, spreads []float64, chance variates) {
 	}
 }
 
+// weightCells is about how many weights fillFromWeights holds at a time: 1 MiB.
+const weightCells = 1 << 17
+
 // fillFromWeights draws the weights of the rows' features.
 func (l *gaussianLaw) fillFromWeights(out [][]float64, size int, chance variates) {
-	spreads := l.spreads(make([]float64, size), chance)
 	s := solvers.Get().(*solver)
 	defer solvers.Put(s)
 	s.reach(l.g, l.known)
-	s.reset(size)
-	for i := range s.reached {
-		scaledNormals(s.row(i), spreads, chance)
-	}
-	s.solveTransposed(l.g)
-	rest := newTable(l.others, size)
-	for _, z := range rest {
-		scaledNormals(z, spreads, chance)
-		for i := range z {
-			z[i] *= l.g.rest.sd
+	columns := min(size, 1+weightCells/(1+len(s.reached)+l.others))
+	last, rest := make([]float64, columns), newTable(l.others, columns)
+	for start := 0; start < size; start += columns {
+		n := min(columns, size-start)
+		spreads := l.spreads(last[:n], chance)
+		s.reset(n)
+		for i := range s.reached {
+			scaledNormals(s.row(i), spreads, chance)
 		}
-	}
-	for r, row := range out {
-		for i := range row {
-			row[i] = l.mean[r]
+		s.solveTransposed(l.g)
+		for i := range rest {
+			rest[i] = rest[i][:n]
+			scaledNormals(rest[i], spreads, chance)
+			scale(rest[i], l.g.rest.sd)
 		}
-		for _, e := range l.row(r) {
-			if e.index >= 0 {
-				addScaled(row, s.row(int(s.place[l.known[e.index]])), e.value)
-			} else {
-				addScaled(row, rest[-1-e.index], e.value)
+		for r, row := range out {
+			row = row[start : start+n]
+			for i := range row {
+				row[i] = l.mean[r]
+			}
+			for _, e := range l.row(r) {
+				if e.index >= 0 {
+					addScaled(row, s.row(int(s.place[l.known[e.index]])), e.value)
+				} else {
+					addScaled(row, rest[-1-e.index], e.value)
+				}
 			}
 		}
 	}
@@ -372,12 +442,16 @@ func (l *gaussianLaw) fillFromRoot(out [][]float64, size int, chance variates) {
 		}
 		for r, row := range out {
 			row = row[start : start+n]
-			for i := range row {
-				row[i] = l.mean[r]
-			}
 			weights := l.root[r]
 			if l.lower {
+				if q := l.twins[r]; q < r {
+					copy(row, out[q][start:])
+					continue
+				}
 				weights = weights[:r+1]
+			}
+			for i := range row {
+				row[i] = l.mean[r]
 			}
 			addProducts(row, weights, z)
 		}
@@ -391,21 +465,21 @@ func (l *gaussianLaw) reduce() {
 	defer solvers.Put(s)
 	s.reach(l.g, l.known)
 	rows, known := len(l.mean), len(l.known)
-	if known+l.others <= rows {
+	if l.fewFeatures() {
 		s.reset(known)
 		for i, row := range l.known {
 			s.row(int(s.place[row]))[i] = 1
 		}
 		s.solve(l.g)
-		each := s.crossProduct()
-		factorize(each)
+		each := newTable(known, known)
+		s.fold(each)
 		l.root = newTable(rows, known+l.others)
 		for r := range l.root {
 			for _, e := range l.row(r) {
 				if e.index >= 0 {
 					addScaled(l.root[r][:e.index+1], each[e.index][:e.index+1], e.value)
 				} else {
-					l.root[r][known-1-int(e.index)] += e.value * l.g.rest.sd
+					l.root[r][known-1-int(e.index)] = e.value * l.g.rest.sd
 				}
 			}
 		}
@@ -413,52 +487,56 @@ func (l *gaussianLaw) reduce() {
 	}
 	s.reset(rows)
 	others := make([][]entry, l.others) // the rows that have each, and its value
+	l.twins = make([]int, rows)
 	for r := range rows {
+		if l.twins[r] = l.twin(r); l.twins[r] < r {
+			continue
+		}
 		for _, e := range l.row(r) {
 			if e.index >= 0 {
-				s.row(int(s.place[l.known[e.index]]))[r] += e.value
-				continue
+				s.row(int(s.place[l.known[e.index]]))[r] = e.value
+			} else {
+				having := &others[-1-e.index]
+				*having = append(*having, entry{int32(r), e.value * l.g.rest.sd})
 			}
-			having := &others[-1-e.index]
-			if n := len(*having); n == 0 || (*having)[n-1].index != int32(r) {
-				*having = append(*having, entry{index: int32(r)})
-			}
-			(*having)[len(*having)-1].value += e.value * l.g.rest.sd
 		}
 	}
 	s.solve(l.g)
-	l.root, l.lower = s.crossProduct(), true
+	l.root, l.lower = newTable(rows, rows), true
+	// first what only one row has, while root is still a diagonal
 	for _, having := range others {
-		for i, p := range having {
-			for _, q := range having[:i+1] {
-				l.root[p.index][q.index] += p.value * q.value
-			}
+		if len(having) == 1 {
+			r := having[0].index
+			l.root[r][r] = math.Hypot(l.root[r][r], having[0].value)
 		}
 	}
-	factorize(l.root)
+	for _, having := range others {
+		if len(having) < 2 {
+			continue
+		}
+		if len(s.cells) > foldCells {
+			s.fold(l.root)
+		}
+		row := s.extend()
+		for _, e := range having {
+			row[e.index] = e.value
+		}
+	}
+	s.fold(l.root)
 }
 
-// factorize replaces the lower triangle of a covariance with its Cholesky
-// factor. Rows that depend on each other, such as two arms with the same
-// features, leave a pivot of zero but for rounding. A negative one becomes zero,
-// and so does its column. A positive one is no smaller than the rounding error of
-// the variance, so dividing by its root leaves the column small.
-func factorize(c [][]float64) {
-	for i, row := range c {
-		for j := range row[:i] {
-			if pivot := c[j][j]; pivot > 0 {
-				row[j] = (row[j] - dot(row[:j], c[j][:j])) / pivot
-			} else {
-				row[j] = 0
-			}
-		}
-		left := row[i] - dot(row[:i], row[:i])
-		if left > 0 {
-			row[i] = math.Sqrt(left)
-		} else {
-			row[i] = 0
+// fewFeatures is whether the rows have no more features than there are rows.
+func (l *gaussianLaw) fewFeatures() bool {
+	return len(l.known)+l.others <= len(l.mean)
+}
+
+func (l *gaussianLaw) twin(r int) int {
+	for q := range r {
+		if l.mean[q] == l.mean[r] && slices.Equal(l.row(q), l.row(r)) {
+			return q
 		}
 	}
+	return r
 }
 
 // solver is the scratch space for solves with L. They touch only the rows that
@@ -509,6 +587,14 @@ func (s *solver) reset(columns int) {
 	s.cells = slices.Grow(s.cells[:0], n)[:n]
 	clear(s.cells)
 	s.columns = columns
+}
+
+// extend adds a zeroed row to the table.
+func (s *solver) extend() []float64 {
+	n := len(s.cells)
+	s.cells = slices.Grow(s.cells, s.columns)[:n+s.columns]
+	clear(s.cells[n:])
+	return s.cells[n:]
 }
 
 func (s *solver) row(i int) []float64 {
@@ -590,18 +676,52 @@ func (s *solver) solveTransposed(g *gaussian) {
 	}
 }
 
-// crossProduct is the lower triangle of the table's transpose times itself.
-func (s *solver) crossProduct() [][]float64 {
-	out := newTable(s.columns, s.columns)
-	for i := range s.reached {
-		row := s.row(i)
-		for c, x := range row {
-			if x != 0 {
-				addScaled(out[c][:c+1], row[:c+1], x)
+// foldCells is about how much of a table fold takes at a time, so that it stays
+// in the processor's cache: 256 KiB. reduce doesn't add to a larger one.
+const foldCells = 1 << 15
+
+// fold makes root, the lower triangular root of a covariance C, that of
+// C + BᵀB for the table B, and uses B up. These are Householder reflections of
+// rootᵀ with B below it. Making BᵀB would be simpler, but it squares the numbers,
+// and rounding then loses what tells nearly equal arms apart.
+func (s *solver) fold(root [][]float64) {
+	n := s.columns
+	products := make([]float64, n)
+	for left := s.cells; len(left) > 0; {
+		part := left[:min(len(left), (1+foldCells/n)*n)]
+		left = left[len(part):]
+		foldPart(root, part, products)
+	}
+	s.cells = s.cells[:0]
+}
+
+func foldPart(root [][]float64, part, products []float64) {
+	n := len(products)
+	for k := range root {
+		along := products[k:]
+		clear(along)
+		for cells := part; len(cells) > 0; cells = cells[n:] {
+			if x := cells[k]; x != 0 {
+				addScaled(along, cells[k:n], x)
+			}
+		}
+		if along[0] == 0 {
+			continue
+		}
+		before := root[k][k]
+		after := math.Sqrt(before*before + along[0])
+		root[k][k] = after
+		for i := k + 1; i < n; i++ {
+			was := root[i][k]
+			root[i][k] = (before*was + along[i-k]) / after
+			along[i-k] = (was + root[i][k]) / (before + after)
+		}
+		for cells := part; len(cells) > 0; cells = cells[n:] {
+			if x := cells[k]; x != 0 {
+				addScaled(cells[k+1:n], along[1:], -x)
 			}
 		}
 	}
-	return out
 }
 
 func scale(x []float64, by float64) {

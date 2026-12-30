@@ -50,7 +50,9 @@ def test_every_policy_parameter_has_a_case_or_a_reason() -> None:
         for name in policies.__all__
         for parameter in inspect.signature(getattr(policies, name)).parameters
     }
-    for language, exempt in json.loads((FOLDER / "support.json").read_text()).items():
+    support = json.loads((FOLDER / "support.json").read_text())
+    assert "go" in support
+    for language, exempt in support.items():
         assert public - covered <= set(exempt), language
 
 
@@ -116,11 +118,21 @@ def test_every_recipe_is_recorded() -> None:
 
 def test_changed_reports_edits_removals_and_exemptions() -> None:
     a, b = {"id": "a", "expect": 1}, {"id": "b", "expect": 1}
-    assert changed([a], [a, b], {}, {"go": {"X.y": "why"}}) == []
+    assert changed({"x": [a]}, {"x": [a, b]}, {}, {"go": {"X.y": "why"}}) == []
     assert changed(
-        [a, b], [{"id": "a", "expect": 2}], {"go": {}}, {"go": {"X": ""}}
+        {"x": [a, b]},
+        {"x": [{"id": "a", "expect": 2}]},
+        {"go": {}, "rust": {}},
+        {"go": {"X": ""}},
     ) == [
         "changed: a (expect)",
         "removed: b",
         "no longer required of go: X",
+        "no longer required: rust",
     ]
+    # 1 == True, and no test looks in another folder
+    assert changed({"x": [a]}, {"x": [{**a, "expect": True}]}, {}, {})
+    assert changed({"x": [a]}, {"x": [], "old": [a]}, {}, {}) == ["removed: a"]
+    # an edited copy before the recorded case
+    twice = {"x": [{**a, "expect": 9}, a]}
+    assert changed({"x": [a]}, twice, {}, {}) == ["there twice: a"]

@@ -800,8 +800,15 @@ class ContextualAgent(MemoryUsageMixin, Generic[ContextType, TokenType]):
 
     def _serving_state(self) -> Dict[str, Any]:
         """Each arm's block, in the order of the state's ``arms``."""
+        plain = Arm.sample, Arm.sample_marginal
         return versioned(
-            SERVING_VERSION, arms=[serving_state(arm.learner) for arm in self.arms]
+            SERVING_VERSION,
+            arms=[
+                serving_state(arm.learner)
+                if (type(arm).sample, type(arm).sample_marginal) == plain
+                else None
+                for arm in self.arms
+            ],
         )
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:

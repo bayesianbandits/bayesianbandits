@@ -36,17 +36,24 @@ Languages don't share a random number generator, so a case records what was chos
 
 A test should also check what the policy asked for: the kind, the sizes, and the weights to 1e-9.
 
-What each policy uses them for:
+The docstrings in `src/bayesianbandits/policies` say how each policy scores the arms. Beyond those:
+
+- Ties go to the arm that comes first. A slate is never longer than the arms.
+- `ThompsonSampling` counts the deciding draw along with the extra ones.
+- `UpperConfidenceBound` interpolates linearly between the two draws around the quantile, as `numpy.quantile` does. NaN draws sort last, and matter only if one of those two is NaN.
+- `InformationDirectedSampling` splits a draw evenly among the arms tied for best in it.
+
+What each policy uses the decisions for:
 
 - `EpsilonGreedy`: `uniform` below epsilon explores, then `integer` for one arm or `choose` for a slate.
 - `EXP3A`: `uniform` picks the first arm whose cumulative weight passes it, `weighted` a slate. If fewer weights than slots are above zero, `choose` picks which zero-weight arms fill the slate (counted among those arms), and a second `choose` orders it, starting from the positive arms in index order and then the chosen ones.
-- `InformationDirectedSampling`: one `integer` per draw that overflowed, choosing its replacement among the finite draws, then one `uniform` per slot. Below the first arm's share it plays that arm, which is the one with more information gain.
+- `InformationDirectedSampling`: one `integer` per draw that overflowed, choosing its replacement among the finite draws (none if no draw is finite, and then every reward is 0), then one `uniform` per slot. Below the first arm's share it plays that arm, which is the one with more information gain.
 
 The cases can't test a language's own random sampling, so each one also needs a test that its picks follow the probabilities it reports.
 
 ## A draw case
 
-A language loads the case's file and draws at its rows. How to read the file is described at the top of `src/bayesianbandits/_serving.py`.
+A language loads the case's file and draws at its rows. `src/bayesianbandits/_safetensors.py` describes the file, and `_serving.py` what drawing needs from it. The Gamma and Dirichlet models draw from the parameters in their state: a gamma's `alpha` is its shape and `beta` its rate, and a group that isn't listed has the prior.
 
 | Key | Meaning |
 | --- | --- |
@@ -62,6 +69,10 @@ For the Gaussian models, `expect` has the `mean` and `covariance` of the rows' s
 For the Gamma and Dirichlet models, `expect` has `samples[row][draw]`. The decisions go through the draws of the first row, then of the next. A `gamma` has rate 1 and the `shape` recorded with it.
 
 Means, covariances and samples must match to 1e-9, a covariance relative to the two standard deviations. A test should also take the rows two at a time: a mistake in which parts of the factor a feature needs is hidden when the other rows need them too.
+
+The recorded numbers are rounded, so use them as they are: a `dirichlet` may not add up to exactly 1.
+
+For the Gaussian models, two things need tests of their own, because 1e-9 is too coarse to show them. Rows that are the same have to get the same score in every draw, even with their features listed in another order, or rounding decides between two arms that are alike. And the difference between nearly equal rows has to survive: a Cholesky factor of the rows' covariance loses it, and can put an error of 40% in the variance of a third row, so take the QR decomposition of `L⁻¹Xᵀ`.
 
 ## An agent case
 
@@ -85,6 +96,8 @@ The rewards are
 - `share`: the draw over the total of all arms in that draw
 - `class`: the probability of class 1, plus twice that of class 2
 
+Arms that share a Gaussian learner share its draws, whatever the policy. Python draws each arm separately when neither the policy nor the reward compares arms within a draw, which is faster and gives each arm the same distribution, so its picks vary more between pulls.
+
 The deciding draws come first, all of one arm's before the next arm's. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last.
 
 A case without a `policy` has Gaussian learners. Its `expect` is the `mean` and `covariance` of the rewards a policy is given, found as in a draw case. Learners take turns with the normals, so arms with their own learner have no covariance. There is one `chi_square` for each learner that needs one.
@@ -99,6 +112,6 @@ uv run python conformance/generate_draws.py
 uv run python conformance/generate_agents.py
 ```
 
-They only write new cases. `generate.py` refuses one whose answer depends on rounding. To change a recorded answer, name the case with `--update`, or for draws and agents the model file. CI then fails until a maintainer adds the `expected-answers-approved` label to the pull request.
+They only write new cases. `generate.py` refuses one whose answer changes when it nudges the draws a few times, which finds most of those that depend on rounding. It skips that for a few small round numbers, whose sums are exact. To change a recorded answer, name the case with `--update`, or for draws and agents the model file. CI then fails until a maintainer adds the `expected-answers-approved` label to the pull request.
 
 When running Go's tests by hand, use `go test -count=1 ./...`. Go caches a pass, and doesn't notice that files outside its module changed.

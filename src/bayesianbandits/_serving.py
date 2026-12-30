@@ -4,7 +4,9 @@ a reader without this library can draw from the model.
 :func:`serving_state` mirrors the state: one block per learner, in an
 agent's ``arms`` or ``learner``. Each block carries a version ``v``. A
 learner whose draws are its own, such as a subclass that overrides
-``sample``, has ``None`` and cannot be served.
+``sample``, has ``None`` and cannot be served. One in a
+``LearnerPipeline`` has ``steps`` true: the steps are not in the file, and
+the block is for rows they have transformed.
 
 For the Dirichlet and Gamma families the state is enough and the block
 holds nothing else. A Gaussian block describes the weights ``w``:

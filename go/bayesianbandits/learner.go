@@ -23,6 +23,7 @@ type Row struct {
 type Learner struct {
 	model   model
 	classes []any
+	steps   bool // whether Python changes its rows first
 }
 
 type model interface {
@@ -90,7 +91,10 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 	if kind.Family == "" {
 		return nil, errors.New("holds an agent, not one learner, so load it as one")
 	}
-	var block *struct{ V int }
+	var block *struct {
+		V     int
+		Steps bool
+	}
 	if err := json.Unmarshal(serving, &block); err != nil {
 		return nil, fmt.Errorf("serving data: %w", err)
 	}
@@ -100,7 +104,7 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 	if block.V != 1 {
 		return nil, fmt.Errorf("serving data version %d, and this release reads version 1", block.V)
 	}
-	out := &Learner{}
+	out := &Learner{steps: block.Steps}
 	var err error
 	switch kind.Family {
 	case "gaussian":
@@ -118,15 +122,15 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 	return out, nil
 }
 
-// Classes is a Dirichlet classifier's labels, each a string or a float64, and
-// nil for the other models.
+// Classes is a Dirichlet classifier's labels, each a string, a float64, a bool or
+// nil. There are none for the other models.
 func (l *Learner) Classes() []any {
 	return append([]any(nil), l.classes...)
 }
 
 // Posterior works out how the rows' expected rewards are distributed, once for
 // any number of draws. With one learner for every arm, pass a row per arm: a
-// draw is then of the learner's weights, which the arms share.
+// linear model then draws its weights once for all of them.
 func (l *Learner) Posterior(rows []Row) (*Posterior, error) {
 	if len(rows) == 0 {
 		return nil, errors.New("bayesianbandits: no rows to draw for")

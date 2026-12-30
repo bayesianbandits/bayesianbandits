@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 )
 
 // A Reward turns one decision's posterior draws into rewards, as the reward
 // functions of Python's arms and agents do. samples[i] has the draws of the arm
 // tokens[i], laid out as Posterior.Sample does. The result holds one number for
-// each arm and draw, and can be samples itself, changed in place; tokens must
-// stay as they are.
+// each arm and draw, and can be samples itself, changed in place. A pull can ask
+// for more draws after the first, and may write them over samples: copy what has
+// to last longer, and return a table that no other call changes. tokens must stay
+// as they are.
 //
 // A draw covers every arm, so an arm's reward can depend on the others. A
 // reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
@@ -30,8 +33,10 @@ type Agent[T comparable] struct {
 
 // LoadAgent reads an Agent that Python wrote with save_state(agent, path). The
 // arms' action tokens are read as T, such as float64, int64 or string, or any
-// if they are mixed. The file does not say which policy Python used, nor its
-// reward functions, so those are given here and to Pull.
+// if they are mixed, which makes every number a float64. The file does not say
+// which policy Python used, nor its reward functions, so those are given here and
+// to Pull. It refuses arms whose learners have pipeline steps, which are not in
+// the file either.
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
 	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
 		return newAgent[T](file, state, serving, policy)
@@ -42,6 +47,11 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 	arms, err := newContextualAgent[T](file, state, serving, policy)
 	if err != nil {
 		return nil, err
+	}
+	for i, learner := range arms.learners {
+		if learner.steps {
+			return nil, fmt.Errorf("arm %v has pipeline steps, so only Python can pull from this agent", arms.tokens[i])
+		}
 	}
 	posteriors, err := arms.at(Row{Values: []float64{1}})
 	if err != nil {
@@ -82,7 +92,9 @@ type ContextualAgent[T comparable] struct {
 }
 
 // LoadContextualAgent reads a ContextualAgent that Python wrote with
-// save_state(agent, path). See LoadAgent for its tokens and policy.
+// save_state(agent, path). See LoadAgent for its tokens and policy. Pipeline
+// steps are not in the file: Pull takes the row they make, which has to be the
+// same for every arm.
 func LoadContextualAgent[T comparable](path string, policy Policy) (*ContextualAgent[T], error) {
 	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
 		return newContextualAgent[T](file, state, serving, policy)
@@ -268,6 +280,9 @@ type chooser[T comparable] struct {
 
 func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T], error) {
 	c := chooser[T]{make([]T, len(texts)), policy}
+	if reflect.TypeFor[T]().Kind() == reflect.Pointer {
+		return c, fmt.Errorf("arm tokens cannot be a %v, since no two pointers are equal", reflect.TypeFor[T]())
+	}
 	if policy == nil {
 		return c, errors.New("no policy given")
 	}
@@ -277,15 +292,8 @@ func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T
 	seen := make(map[T]bool, len(texts))
 	for i, text := range texts {
 		token := &c.tokens[i]
-		// null leaves a T that cannot be nil as it was, and a list cannot be a key
-		if any(*token) != nil && string(text) == "null" || text[0] == '[' || text[0] == '{' {
-			return c, fmt.Errorf("arm token %s is not a %T", text, *token)
-		}
-		if err := json.Unmarshal(text, token); err != nil {
-			return c, fmt.Errorf("arm token %s: %w", text, err)
-		}
-		if x, ok := any(*token).(float64); ok && rounded(string(text), x) {
-			return c, fmt.Errorf("arm token %s is too large for a float64", text)
+		if err := readLabel(text, token); err != nil {
+			return c, fmt.Errorf("arm token %w", err)
 		}
 		if seen[*token] {
 			return c, fmt.Errorf("arm token %s is repeated", text)
@@ -298,6 +306,9 @@ func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T
 // pull draws from the arms' posteriors, each of which covers the next arms or
 // all of them, and lets the policy choose.
 func (c *chooser[T]) pull(posteriors []*Posterior, reward Reward[T], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]T, [][]float64, error) {
+	if err := checkTopK(topK); err != nil {
+		return nil, nil, err
+	}
 	numbers := 0 // in one draw
 	for _, p := range posteriors {
 		numbers += p.rows * p.outputs

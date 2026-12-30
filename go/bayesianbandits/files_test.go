@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -110,12 +111,17 @@ func TestDamagedFilesAreRefused(t *testing.T) {
 		"negative feature": {"normal-cancelled", func(t *testing.T, f *openFile) { f.setInteger("serving.features", 0, -1) }, "out of range"},
 		"zero shape":       {"gamma", func(t *testing.T, f *openFile) { f.setFloat("state.posterior.alpha", 1, 0) }, "not positive"},
 		"later posterior":  {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `"posterior": {"v": 1`, `"posterior": {"v": 2`) }, "version"},
+		"later classes":    {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `"posterior": {"v": 1`, `"posterior": {"v": 2`) }, "version"},
 		"later prior":      {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `"prior": {"v": 1`, `"prior": {"v": 2`) }, "version"},
+		"later gamma":      {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `"prior": {"v": 1`, `"prior": {"v": 2`) }, "version"},
 		"group repeated":   {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `1`) }, "repeated"},
 		"group too large":  {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `9007199254740993`) }, "too large"},
-		"group of text":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `"2.5x"`) }, "gamma model: json"},
+		"group of text":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `"2.5"`) }, "gamma model: group"},
+		"group of true":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `2.5`, `true`) }, "repeated"},
 		"group missing":    {"gamma", func(t *testing.T, f *openFile) { f.replace(t, "state", `, 2.5`, ``) }, "groups"},
 		"class missing":    {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0]`) }, "classes"},
+		"class too large":  {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0, 9007199254740993]`) }, "too large"},
+		"class of a list":  {"dirichlet", func(t *testing.T, f *openFile) { f.replace(t, "state", `[2, 0, 1]`, `[2, 0, [1]]`) }, "class [1]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := takeApart(t, c.file+".safetensors")
@@ -132,6 +138,27 @@ func TestDamagedFilesAreRefused(t *testing.T) {
 	}
 }
 
+func TestLabelsAreRead(t *testing.T) {
+	load := func(file, old, new string) *Learner {
+		f := takeApart(t, file)
+		f.replace(t, "state", old, new)
+		text := f.bytes(t)
+		learner, err := read(bytes.NewReader(text), int64(len(text)), newLearner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return learner
+	}
+	want := []any{"a", true, 9007199254740992.}
+	if got := load("dirichlet.safetensors", `[2, 0, 1]`, `["a", true, 9007199254740992]`).Classes(); !reflect.DeepEqual(got, want) {
+		t.Errorf("classes %v, want %v", got, want)
+	}
+	groups := load("gamma.safetensors", `0.0, 1.0, 2.5]`, `false, true, 2.5]`).model.(*gammaModel).groups
+	if before := load("gamma.safetensors", "0.0, 1.0", "0, 1").model.(*gammaModel).groups; !reflect.DeepEqual(groups, before) {
+		t.Errorf("groups %v, want %v", groups, before)
+	}
+}
+
 func TestLongTensors(t *testing.T) {
 	const n = 20_001 // more than two buffers full
 	f := &openFile{map[string]string{}, map[string]tensor{}, nil}
@@ -145,7 +172,7 @@ func TestLongTensors(t *testing.T) {
 	order := binary.LittleEndian
 	add("floats", "F64", func(b []byte, i int) []byte { return order.AppendUint64(b, math.Float64bits(float64(i)/7)) })
 	add("short", "I32", func(b []byte, i int) []byte { return order.AppendUint32(b, uint32(-i)) })
-	add("long", "I64", func(b []byte, i int) []byte { return order.AppendUint64(b, uint64(-i)) })
+	add("long", "I64", func(b []byte, i int) []byte { return order.AppendUint64(b, uint64(-i<<33)) })
 	text := f.bytes(t)
 	file, err := openTensors(bytes.NewReader(text), int64(len(text)))
 	if err != nil {
@@ -158,9 +185,12 @@ func TestLongTensors(t *testing.T) {
 		}
 		for i := range n {
 			got, want := 0.0, float64(-i)
-			if name == "floats" {
+			switch name {
+			case "floats":
 				got, want = x.float(), float64(i)/7
-			} else {
+			case "long":
+				got, want = float64(x.integer()), want*(1<<33)
+			default:
 				got = float64(x.integer())
 			}
 			if got != want || x.err != nil {

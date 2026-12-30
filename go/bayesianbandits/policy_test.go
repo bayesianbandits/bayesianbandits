@@ -144,7 +144,8 @@ func TestRandomSlates(t *testing.T) {
 }
 
 func TestThompsonSamplingDrawsInBatches(t *testing.T) {
-	policy := must(NewThompsonSampling(propensityCells))
+	const draws = propensityCells + 2 // the last batch is a short one
+	policy := must(NewThompsonSampling(draws))
 	asked := 0
 	_, probabilities, err := policy.SelectWithProbabilities([][]float64{{1}, {0}}, 0, nil, func(size int) ([][]float64, error) {
 		asked += size
@@ -153,8 +154,60 @@ func TestThompsonSamplingDrawsInBatches(t *testing.T) {
 		}
 		return newTable(2, size), nil
 	})
-	if err != nil || asked != propensityCells || probabilities[0][0] != 1 {
+	if err != nil || asked != draws || probabilities[0][0] != 1 {
 		t.Errorf("asked for %d draws, probabilities %v, error %v", asked, probabilities, err)
+	}
+}
+
+// TestFastPaths compares the policies' shortcuts with sorting every row and
+// ranking every draw, mostly on so few different scores that many
+// are tied.
+func TestFastPaths(t *testing.T) {
+	rng := rand.New(rand.NewPCG(8, 9))
+	for i := range 6000 {
+		arms, size := 1+rng.IntN(30), 1+rng.IntN(30)
+		scores := 3 + i%4*3
+		if i%50 == 0 {
+			size, scores = 1000+rng.IntN(500), 1000
+		}
+		ties := newTable(arms, size)
+		for _, row := range ties {
+			for j := range row {
+				row[j] = float64(rng.IntN(scores))
+			}
+		}
+		topK := rng.IntN(5)
+		slots := max(1, min(topK, arms))
+
+		alpha := []float64{0, 0.5, 0.68, 1}[rng.IntN(4)]
+		quantiles := make([]float64, arms)
+		for arm, row := range ties {
+			row = slices.Clone(row)
+			slices.Sort(row)
+			at := alpha * float64(size-1)
+			low, high := row[int(at)], row[int(math.Ceil(at))]
+			quantiles[arm] = low + (high-low)*(at-math.Floor(at))
+		}
+		picks, err := must(NewUpperConfidenceBound(alpha, size)).Select(ties, topK, nil)
+		if want := rank(quantiles, slots); err != nil || !slices.Equal(picks, want) {
+			t.Fatalf("quantile %v of %v: picked %v, want %v, error %v", alpha, ties, picks, want, err)
+		}
+
+		first := newTable(arms, 1)
+		wins := newTable(slots, arms)
+		addPicks(wins, rankDraw(first, 0, slots), 1)
+		for draw := range size {
+			addPicks(wins, rankDraw(ties, draw, slots), 1)
+		}
+		_, got, err := must(NewThompsonSampling(size)).SelectWithProbabilities(first, topK, nil, func(int) ([][]float64, error) { return ties, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for slot := range wins {
+			if scale(wins[slot], 1/float64(size+1)); !near(got[slot], wins[slot]) {
+				t.Fatalf("draws %v: slot %d probabilities %v, want %v", ties, slot, got[slot], wins[slot])
+			}
+		}
 	}
 }
 

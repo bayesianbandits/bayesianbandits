@@ -316,6 +316,9 @@ func TestPullsUseTheGivenRandomness(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotTable, table) {
 				t.Errorf("%s: %v %v, want %v %v, error %v", c.ID, got, gotTable, want, table, err)
 			}
+			if slots := max(1, min(c.topK(), len(c.Tokens))); len(got) != slots {
+				t.Errorf("%s: picked %v for %d slots", c.ID, got, slots)
+			}
 		}
 	}
 }
@@ -394,6 +397,116 @@ func TestPolicyKeepsItsDraws(t *testing.T) {
 	}
 }
 
+// between makes an agent of numbered arms that share a learner.
+func between(learner *Learner, arms int, policy Policy) *LipschitzContextualAgent[int] {
+	tokens := make([]int, arms)
+	for i := range tokens {
+		tokens[i] = i
+	}
+	return &LipschitzContextualAgent[int]{chooser[int]{tokens, policy}, learner}
+}
+
+// TestTwinArms has arms that rounding must not decide between, since the first
+// of the same arms wins every draw, and arms that it must tell apart. The last
+// arm of each case is the one that is counted.
+func TestTwinArms(t *testing.T) {
+	const draws = 10_000
+	_, fitted := findCase(t, "draws-normal-fill-many")
+	few, many := independent(t), fitted
+	dense := func(values ...float64) Row { return Row{Values: values} }
+	x, y := dense(1, 1, 3, 0), dense(0, 0, 0, 1)
+	wide := func(pairs map[int]float64) Row {
+		row := dense(make([]float64, many.model.(*gaussian).width)...)
+		for f, v := range pairs {
+			row.Values[f] = v
+		}
+		return row
+	}
+	a, b, c := wide(map[int]float64{0: 1}), wide(map[int]float64{0: 1, 1: 1}), wide(map[int]float64{2: 1, 3: -1, 4: 1})
+	for name, c := range map[string]struct {
+		learner *Learner
+		rows    []Row
+		last    float64 // the last arm's probability
+	}{
+		"the same":              {few, []Row{x, x}, 0},
+		"after another":         {few, []Row{y, x, x}, 0},
+		"around another":        {few, []Row{x, y, x}, 0},
+		"in another order":      {few, []Row{x, {[]int{2, 0, 1}, []float64{3, 1, 1}}}, 0},
+		"in parts":              {few, []Row{x, {[]int{0, 1, 1, 2, 3, 3}, []float64{1, 0.3, 0.7, 3, 1, -1}}}, 0},
+		"in parts both":         {few, []Row{{[]int{0, 0, 0}, []float64{0.1, 0.2, 0.3}}, {[]int{0, 0, 0}, []float64{0.3, 0.2, 0.1}}}, 0},
+		"in parts that cancel":  {many, []Row{{[]int{1, 1, 1, 1, 2, 2}, []float64{0.1, -0.1, 0.2, -0.2, 1, -1}}, {Features: []int{}}}, 0},
+		"in parts of all sizes": {few, []Row{{[]int{0, 0, 0}, []float64{1e16, 1, -1e16}}, dense(1)}, 0},
+		"in tiny parts":         {few, []Row{{[]int{0, 0, 0, 0}, []float64{3, -3, 0x1.8000000000000p-52, -0x1.4000000000000p-105}}, {[]int{0, 0, 0, 0}, []float64{3, 0x1.8000000000000p-52, -3, -0x1.4000000000000p-105}}}, 0},
+		"with a mean":           {many, []Row{a, b, c, b}, 0},
+		"apart by a small part": {few, []Row{dense(1e9, 1, 0), dense(1e9, 0, 1)}, 0.5},
+		"nearly the same":       {few, []Row{x, dense(1, 1, 3.000000001, 0)}, 0.5},
+	} {
+		rng := rand.New(rand.NewPCG(1, 2))
+		last := len(c.rows) - 1
+		agent := between(c.learner, len(c.rows), &ThompsonSampling{draws})
+		_, table, err := agent.PullWithProbabilities(c.rows, nil, 0, rng)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wins := 0.0
+		for range draws {
+			picks, err := agent.Pull(c.rows, nil, 0, rng)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if picks[0] == last {
+				wins++
+			}
+		}
+		for _, got := range []float64{table[0][last], wins / draws} {
+			if math.Abs(got-c.last) > 0.1*c.last {
+				t.Errorf("%s: the last arm has %v, want %v", name, got, c.last)
+			}
+		}
+	}
+}
+
+// TestMixedOutputs has a classifier, with several numbers per draw, between two
+// arms with one.
+func TestMixedOutputs(t *testing.T) {
+	one := []Row{{Values: []float64{1}}}
+	var posteriors []*Posterior
+	for _, id := range []string{"draws-gamma-all", "draws-dirichlet-all", "draws-gamma-all"} {
+		_, learner := findCase(t, id)
+		p, err := learner.Posterior(one)
+		if err != nil {
+			t.Fatal(err)
+		}
+		posteriors = append(posteriors, p)
+	}
+	const draws = 50
+	c := &chooser[string]{[]string{"a", "b", "c"}, &ThompsonSampling{draws}}
+	rng := rand.New(rand.NewPCG(1, 2))
+	again := random{rand.New(rand.NewPCG(1, 2))}
+	_, _, err := c.pull(posteriors, func(_ []string, samples [][]float64) [][]float64 {
+		size := len(samples[0])
+		for i, p := range posteriors {
+			want := newTable(1, size*p.outputs)
+			if p.law.fill(want, size, again); !slices.Equal(samples[i], want[0]) {
+				t.Errorf("arm %d was given %v, want %v", i, samples[i], want[0])
+			}
+		}
+		if len(samples[1]) != 3*size || len(samples[2]) != size {
+			t.Fatalf("%d, %d and %d numbers", size, len(samples[1]), len(samples[2]))
+		}
+		for d := range size {
+			if total := sum(samples[1][3*d:][:3]); math.Abs(total-1) > 1e-12 {
+				t.Errorf("draw %d of %d: the classes' probabilities add up to %v", d, size, total)
+			}
+		}
+		samples[1] = samples[1][:size]
+		return samples
+	}, 0, rng, random{rng}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAgentIsShared(t *testing.T) {
 	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
 		agent, err := findAgent(t, id).load(&ThompsonSampling{300})
@@ -417,6 +530,14 @@ func TestAgentIsShared(t *testing.T) {
 			}()
 		}
 		group.Wait()
+	}
+}
+
+// never is a reward that must not be asked for.
+func never(t *testing.T) Reward[int] {
+	return func([]int, [][]float64) [][]float64 {
+		t.Error("drew for a pull that cannot be")
+		return nil
 	}
 }
 
@@ -444,10 +565,11 @@ func TestBadPulls(t *testing.T) {
 		pull func() error
 		says string
 	}{
-		"context too narrow": {func() error { _, err := contextual.Pull(Row{Values: one}, nil, 0, rng); return err }, "arm 2: "},
-		"row missing":        {func() error { _, err := shared.Pull(rows[:2], nil, 0, rng); return err }, "2 rows for 3 arms"},
-		"negative slate":     {func() error { _, err := shared.Pull(rows, nil, -1, rng); return err }, "topK"},
-		"reward missing":     {func() error { _, err := shared.Pull(rows, returns(one, one), 0, rng); return err }, "2 arms, not 3"},
+		"context too narrow":            {func() error { _, err := contextual.Pull(Row{Values: one}, nil, 0, rng); return err }, "arm 2: "},
+		"row missing":                   {func() error { _, err := shared.Pull(rows[:2], nil, 0, rng); return err }, "2 rows for 3 arms"},
+		"negative slate":                {func() error { _, err := shared.Pull(rows, never(t), -1, rng); return err }, "topK"},
+		"negative slate, probabilities": {func() error { _, _, err := shared.PullWithProbabilities(rows, never(t), -1, rng); return err }, "topK"},
+		"reward missing":                {func() error { _, err := shared.Pull(rows, returns(one, one), 0, rng); return err }, "2 arms, not 3"},
 		"reward too long": {func() error {
 			_, _, err := shared.PullWithProbabilities(rows, returns(one, one, []float64{1, 2}), 0, rng)
 			return err
@@ -464,12 +586,12 @@ func TestBadPulls(t *testing.T) {
 			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
 		}
 	}
-	if shared.Learner() == nil || contextual.Learner("b") != contextual.learners[1] || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 {
+	if shared.Learner() == nil || contextual.Learner("b") != contextual.learners[1] || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 || classes.Learner(20) != classes.arms.learners[1] || classes.Learner(99) != nil {
 		t.Error("wrong learner")
 	}
-	tokens := shared.Tokens()
-	if tokens[0] = 9; shared.Tokens()[0] != 3 {
-		t.Error("the caller changed the agent's tokens")
+	shared.Tokens()[0], contextual.Tokens()[0], classes.Tokens()[0] = 9, 9, 9
+	if shared.Tokens()[0] == 9 || contextual.Tokens()[0] == 9 || classes.Tokens()[0] == 9 {
+		t.Error("the caller changed an agent's tokens")
 	}
 }
 
@@ -492,6 +614,14 @@ func TestTokensAreRead(t *testing.T) {
 		{`[1e+16]`, as[float64](t, policy, 1e16), ""},
 		{`[9007199254740993]`, as[float64](t, policy), "too large"},
 		{`[9007199254740993]`, as[any](t, policy), "too large"},
+		{`[9007199254740993]`, as[price](t, policy), "too large"},
+		{`[-9007199254740993]`, as[any](t, policy), "too large"},
+		{`[16777217]`, as[float32](t, policy), "too large"},
+		{`[16777217]`, as[ounces](t, policy), "too large"},
+		{`[1000000000000000128, 9223372036854775808]`, as[float64](t, policy, 1000000000000000128, 1<<63), ""},
+		{`[9007199254740992, 16777216, 0]`, as[price](t, policy, 1<<53, 1<<24, 0), ""},
+		{`[16777216, 0.1]`, as[float32](t, policy, 1<<24, 0.1), ""},
+		{`["a"]`, as[*string](t, policy), "pointers"},
 		{`[1.5]`, as[int](t, policy), "arm token 1.5"},
 		{`["1"]`, as[int](t, policy), `arm token "1"`},
 		{`[null]`, as[float64](t, policy), "null is not a float64"},
@@ -508,6 +638,9 @@ func TestTokensAreRead(t *testing.T) {
 		}
 	}
 }
+
+type price float64
+type ounces float32
 
 // as reads an agent whose tokens are T, and compares them.
 func as[T comparable](t *testing.T, policy Policy, want ...T) func(f *openFile) error {
@@ -566,6 +699,22 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), damage.says) {
 			t.Errorf("%s: error %v, want one about %q", name, err, damage.says)
 		}
+	}
+	// an agent without contexts makes its own rows, and the others are given theirs
+	f := takeApart(t, "agent-gamma.safetensors")
+	f.replace(t, "serving", `"arms": [{"v": 1}, {"v": 1}, `, `"arms": [{"v": 1}, {"v": 1, "steps": true}, `)
+	text := f.bytes(t)
+	_, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
+		return newAgent[any](file, state, serving, policy)
+	})
+	if err == nil || !strings.Contains(err.Error(), "arm a has pipeline steps") {
+		t.Errorf("pipeline: error %v", err)
+	}
+	_, err = read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[any], error) {
+		return newContextualAgent[any](file, state, serving, policy)
+	})
+	if err != nil {
+		t.Errorf("pipeline with contexts: error %v", err)
 	}
 	if _, err := LoadAgent[any](modelPath("none"), policy); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: error %v", err)

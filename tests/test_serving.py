@@ -207,6 +207,16 @@ class _Clipped(NormalRegressor):
         return super().sample(X, size).clip(0, 1)
 
 
+class _Doubled(Arm[Any, Any]):
+    def sample(self, X: Any, size: int = 1) -> Any:
+        return 2 * super().sample(X, size)
+
+
+class _DoubledMarginal(Arm[Any, Any]):
+    def sample_marginal(self, X: Any, size: int = 1) -> Any:
+        return 2 * super().sample_marginal(X, size)
+
+
 def test_agents_have_a_block_for_each_learner(tmp_path):
     def blocks(model):
         save_state(model, tmp_path / "model")
@@ -227,12 +237,18 @@ def test_agents_have_a_block_for_each_learner(tmp_path):
     )
     normal, gamma, dirichlet, own_draws = blocks(contextual)["arms"]
     assert normal["rest"] == {"mean": 0.0, "precision": 2.0}
+    assert normal["steps"]
     assert gamma == dirichlet == {"v": 1}
     assert own_draws is None
 
     wrapped = AgentPipeline(steps, contextual)
     assert blocks(wrapped)["arms"][1:] == [gamma, dirichlet, None]
     assert blocks(agent(Agent, GammaRegressor(1, 1))) == {"v": 1, "arms": [gamma]}
+    for kind in _Doubled, _DoubledMarginal:
+        doubled = Agent([kind(0, learner=GammaRegressor(1, 1))], ThompsonSampling())
+        assert blocks(doubled)["arms"] == [None]
+    assert blocks(LearnerPipeline(steps, _Clipped(1.0, 1.0))) is None
+    assert blocks(LearnerPipeline([], GammaRegressor(1, 1))) == {"v": 1}
 
     shared = LipschitzContextualAgent(
         [Arm(i) for i in range(2)],
