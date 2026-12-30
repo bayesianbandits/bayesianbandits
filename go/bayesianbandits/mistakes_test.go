@@ -193,6 +193,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"scratch of a smaller model", "gaussian.go", "if words > len(s.marks) {", "if len(s.marks) == 0 {"},
 
 	// these are in shortcuts for sizes that the cases don't have
+	{"fast: quantile from an unrounded product, as arm64 would", "upper_confidence_bound.go", "position - float64(low)", "math.FMA(q, float64(len(x)-1), -float64(low))"},
 	{"fast: draws past the buffer dropped", "upper_confidence_bound.go", "scratch = make([]float64, n)", "scratch = buf[:]"},
 	{"fast: draw skipped in a run of eight", "upper_confidence_bound.go", "atMost(x[i+7], bar)", "atMost(x[i+6], bar)"},
 	{"fast: tie to a later arm of many", "thompson_sampling.go", "if x > best[i] {\n\t\t\t\tbest[i], who[i] = x, arm", "if x >= best[i] {\n\t\t\t\tbest[i], who[i] = x, arm"},

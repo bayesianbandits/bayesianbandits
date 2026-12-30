@@ -11,6 +11,7 @@ jobs:
     name: Go tests (${{ matrix.os }}, Go ${{ matrix.go }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         # arm64 fuses multiply-adds, so it rounds differently
         os: [ubuntu-latest, ubuntu-24.04-arm]

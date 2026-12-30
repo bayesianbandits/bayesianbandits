@@ -184,7 +184,7 @@ func TestFastPaths(t *testing.T) {
 		for arm, row := range ties {
 			row = slices.Clone(row)
 			slices.Sort(row)
-			at := alpha * float64(size-1)
+			at := float64(alpha * float64(size-1))
 			low, high := row[int(at)], row[int(math.Ceil(at))]
 			quantiles[arm] = low + (high-low)*(at-math.Floor(at))
 		}

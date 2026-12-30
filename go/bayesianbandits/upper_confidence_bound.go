@@ -93,7 +93,8 @@ func (p *UpperConfidenceBound) SelectWithProbabilities(samples [][]float64, topK
 // quantile is numpy's linear quantile, with NaN as the largest value. It
 // reorders x.
 func quantile(x []float64, q float64) float64 {
-	position := q * float64(len(x)-1)
+	// float64 rounds it: arm64 would otherwise take low from the exact product
+	position := float64(q * float64(len(x)-1))
 	low := int(position)
 	fraction := position - float64(low)
 	partition(x, low)
