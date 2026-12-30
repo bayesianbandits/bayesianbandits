@@ -22,6 +22,8 @@ CASES = generate.load()
 sys.path.append(str(FOLDER))
 draws = import_module("generate_draws")
 DRAWS = draws.load()
+agents = import_module("generate_agents")
+AGENTS = agents.load()
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])
@@ -77,19 +79,37 @@ def test_draws(case: Dict[str, Any]) -> None:
             _close(ours[key], theirs[key])
 
 
-def test_every_model_has_a_draw_case() -> None:
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")  # -inf rewards
+@pytest.mark.parametrize("case", AGENTS, ids=[case["id"] for case in AGENTS])
+def test_agent(case: Dict[str, Any]) -> None:
+    assert draws.digest(case) == case["sha256"]
+    decisions, answer = agents.run(case, agents.restore(case))
+    expect = dict(case["expect"])
+    assert answer.keys() == expect.keys()
+    if case["policy"] is None:
+        assert decisions == case["decisions"]
+    for key, value in expect.items():
+        if key in ("pick", "picks", "refused"):
+            assert answer[key] == value
+        else:
+            _close(answer[key], value)
+
+
+def test_every_model_and_agent_has_a_case() -> None:
     public = {
         name
         for name in bayesianbandits.__all__
-        for item in [getattr(bayesianbandits, name)]
-        if hasattr(item, "_serving_state") and hasattr(item, "fit")
+        if hasattr(getattr(bayesianbandits, name), "_serving_state")
     }
-    assert public and public <= {case["model"] for case in DRAWS}
+    covered = {case["model"] for case in DRAWS} | {case["agent"] for case in AGENTS}
+    # pipelines save what is inside them
+    assert public - covered <= {"AgentPipeline", "LearnerPipeline"}
 
 
 def test_every_recipe_is_recorded() -> None:
-    recipes = [*generate.recipes(), *(recipe for recipe, _ in draws.recipes())]
-    recorded = [case["id"] for case in CASES + DRAWS]
+    trained = [*draws.recipes(), *agents.recipes()]
+    recipes = [*generate.recipes(), *(recipe for recipe, _ in trained)]
+    recorded = [case["id"] for case in CASES + DRAWS + AGENTS]
     assert {recipe["id"] for recipe in recipes} <= set(recorded)
     assert len(set(recorded)) == len(recorded)
 

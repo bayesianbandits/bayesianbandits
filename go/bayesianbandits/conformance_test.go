@@ -47,12 +47,19 @@ type decision struct {
 	From     int
 	Weighted []int
 	Weights  []float64
+
+	ChiSquare     float64 `json:"chi_square"`
+	DF            float64
+	Gamma         *float64
+	Shape         float64
+	Dirichlet     []float64
+	Concentration []float64
 }
 
 // build makes a case's policy. A parameter the Go policy does not have fails.
-func build(t *testing.T, c testCase) Policy {
+func build(t testing.TB, name string, text json.RawMessage) Policy {
 	read := func(parameters any) {
-		decoder := json.NewDecoder(bytes.NewReader(c.Parameters))
+		decoder := json.NewDecoder(bytes.NewReader(text))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(parameters); err != nil {
 			t.Fatal(err)
@@ -60,7 +67,7 @@ func build(t *testing.T, c testCase) Policy {
 	}
 	var policy Policy
 	var err error
-	switch c.Policy {
+	switch name {
 	case "ThompsonSampling":
 		var p struct {
 			PropensitySamples int `json:"propensity_samples"`
@@ -93,7 +100,7 @@ func build(t *testing.T, c testCase) Policy {
 		read(&p)
 		policy, err = NewInformationDirectedSampling(p.Samples)
 	default:
-		t.Fatalf("no Go policy called %s", c.Policy)
+		t.Fatalf("no Go policy called %s", name)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +144,25 @@ func (r *replay) weighted(weights []float64, k int) []int {
 	return r.next(fmt.Sprintf("%d weighted by %v", k, weights), func(d decision) bool {
 		return len(d.Weighted) == k && near(weights, d.Weights)
 	}).Weighted
+}
+
+func (r *replay) normals([]float64) { r.t.Fatal("asked for normals") }
+
+func (r *replay) chiSquare(float64) float64 {
+	r.t.Fatal("asked for a chi-square")
+	return 0
+}
+
+func (r *replay) gamma(shape float64) float64 {
+	return *r.next(fmt.Sprintf("a gamma of shape %v", shape), func(d decision) bool {
+		return d.Gamma != nil && within(shape, d.Shape, 1)
+	}).Gamma
+}
+
+func (r *replay) dirichlet(concentration, out []float64) {
+	copy(out, r.next(fmt.Sprintf("a dirichlet of %v", concentration), func(d decision) bool {
+		return near(concentration, d.Concentration) && len(d.Dirichlet) == len(out)
+	}).Dirichlet)
 }
 
 func near(got, want []float64) bool {
@@ -184,7 +210,7 @@ func TestCases(t *testing.T) {
 }
 
 func runCase(t *testing.T, c testCase) {
-	policy := build(t, c)
+	policy := build(t, c.Policy, c.Parameters)
 	topK, wantPicks, wantProbabilities := 0, c.Expect.Picks, [][]float64{nil}
 	into := any(&wantProbabilities[0])
 	if c.TopK == nil {

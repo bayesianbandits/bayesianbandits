@@ -1,0 +1,609 @@
+package bayesianbandits
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type agentCase struct {
+	ID         string
+	Agent      string
+	File       string
+	Features   int
+	Tokens     []any
+	Rows       [][][2]float64
+	Policy     *string
+	Parameters json.RawMessage
+	Reward     string
+	TopK       *int `json:"top_k"`
+	Decisions  []decision
+	Expect     struct {
+		Refused       bool
+		Pick          any
+		Picks         []any
+		Probabilities json.RawMessage
+		Mean          []float64
+		Covariance    [][]float64
+	}
+}
+
+func agentCases(t testing.TB) []agentCase { return readCases[agentCase](t, "agents") }
+
+func (c agentCase) topK() int {
+	if c.TopK == nil {
+		return 0
+	}
+	return *c.TopK
+}
+
+// reward is the case's reward function, as the README describes it.
+func (c agentCase) reward(t testing.TB) Reward[any] {
+	perArm := func(change func(price float64, row []float64)) Reward[any] {
+		return func(tokens []any, samples [][]float64) [][]float64 {
+			for i, row := range samples {
+				change(tokens[i].(float64), row)
+			}
+			return samples
+		}
+	}
+	switch c.Reward {
+	case "":
+		return nil
+	case "price":
+		return perArm(func(price float64, row []float64) { scale(row, price) })
+	case "price to 2":
+		return perArm(func(price float64, row []float64) {
+			for i := range row {
+				if row[i] *= price; price > 2 {
+					row[i] = math.Inf(-1)
+				}
+			}
+		})
+	case "share":
+		return func(_ []any, samples [][]float64) [][]float64 {
+			for draw := range samples[0] {
+				total := 0.0
+				for _, row := range samples {
+					total += row[draw]
+				}
+				for _, row := range samples {
+					row[draw] /= total
+				}
+			}
+			return samples
+		}
+	case "class":
+		return func(_ []any, samples [][]float64) [][]float64 {
+			const classes = 3
+			for i, row := range samples {
+				for draw := range len(row) / classes {
+					row[draw] = row[draw*classes+1] + 2*row[draw*classes+2]
+				}
+				samples[i] = row[:len(row)/classes]
+			}
+			return samples
+		}
+	}
+	t.Fatalf("no reward called %q", c.Reward)
+	return nil
+}
+
+// loaded is any of the agents with a case's rows put in.
+type loaded struct {
+	tokens []any
+	pull   func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error)
+	both   func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error)
+	// replay is what those two call, with the learners' chance to be given
+	replay func(reward Reward[any], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]any, [][]float64, error)
+}
+
+func (c agentCase) load(policy Policy) (loaded, error) {
+	path, rows := modelPath(c.File), makeRows(c.Rows, c.Features, true)
+	inner := func(arms *chooser[any], at func() ([]*Posterior, error)) func(Reward[any], int, *rand.Rand, variates, bool) ([]any, [][]float64, error) {
+		return func(reward Reward[any], topK int, rng *rand.Rand, chance variates, probabilities bool) ([]any, [][]float64, error) {
+			posteriors, err := at()
+			if err != nil {
+				return nil, nil, err
+			}
+			return arms.pull(posteriors, reward, topK, rng, chance, probabilities)
+		}
+	}
+	switch c.Agent {
+	case "Agent":
+		a, err := LoadAgent[any](path, policy)
+		if err != nil {
+			return loaded{}, err
+		}
+		return loaded{a.Tokens(), a.Pull, a.PullWithProbabilities,
+			inner(&a.arms.chooser, func() ([]*Posterior, error) { return a.posteriors, nil })}, nil
+	case "ContextualAgent":
+		a, err := LoadContextualAgent[any](path, policy)
+		if err != nil {
+			return loaded{}, err
+		}
+		return loaded{a.Tokens(),
+			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error) {
+				return a.Pull(rows[0], reward, topK, rng)
+			},
+			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error) {
+				return a.PullWithProbabilities(rows[0], reward, topK, rng)
+			},
+			inner(&a.chooser, func() ([]*Posterior, error) { return a.at(rows[0]) })}, nil
+	case "LipschitzContextualAgent":
+		a, err := LoadLipschitzContextualAgent[any](path, policy)
+		if err != nil {
+			return loaded{}, err
+		}
+		return loaded{a.Tokens(),
+			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, error) {
+				return a.Pull(rows, reward, topK, rng)
+			},
+			func(reward Reward[any], topK int, rng *rand.Rand) ([]any, [][]float64, error) {
+				return a.PullWithProbabilities(rows, reward, topK, rng)
+			},
+			inner(&a.chooser, func() ([]*Posterior, error) { return a.at(rows) })}, nil
+	}
+	return loaded{}, fmt.Errorf("no agent called %s", c.Agent)
+}
+
+// replayed makes a policy take its choices from a case.
+type replayed struct {
+	Policy
+	left *replay
+}
+
+type decider interface {
+	decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error)
+}
+
+func (p replayed) Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error) {
+	if d, ok := p.Policy.(decider); ok {
+		picks, _, err := d.decide(samples, topK, p.left, false)
+		return picks, err
+	}
+	return p.Policy.Select(samples, topK, rng)
+}
+
+func (p replayed) SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
+	if d, ok := p.Policy.(decider); ok {
+		return d.decide(samples, topK, p.left, true)
+	}
+	return p.Policy.SelectWithProbabilities(samples, topK, rng, draw)
+}
+
+// watch keeps the rewards it is given.
+type watch struct{ rewards [][]float64 }
+
+func (*watch) SamplesNeeded() int { return batch }
+func (w *watch) Select(samples [][]float64, _ int, _ *rand.Rand) ([]int, error) {
+	w.rewards = samples
+	return []int{0}, nil
+}
+func (w *watch) SelectWithProbabilities([][]float64, int, *rand.Rand, DrawFunc) ([]int, [][]float64, error) {
+	return nil, nil, errors.New("not asked for")
+}
+
+// eachArm hands out unit normals, and to each learner in turn its chi-square.
+type eachArm struct {
+	known
+	asked int
+}
+
+func (k *eachArm) chiSquare(df float64) float64 {
+	d := k.c.Decisions[k.asked/batch]
+	if k.asked++; !within(df, d.DF, 1) {
+		k.t.Fatalf("asked for a chi-square of %v, recorded %+v", df, d)
+	}
+	return d.ChiSquare
+}
+
+func TestAgentCases(t *testing.T) {
+	for _, c := range agentCases(t) {
+		t.Run(c.ID, func(t *testing.T) {
+			left := &replay{t, nil}
+			seen := &watch{}
+			var policy Policy = seen
+			if c.Policy != nil {
+				policy = replayed{build(t, *c.Policy, c.Parameters), left}
+			}
+			agent, err := c.load(policy)
+			if c.Expect.Refused {
+				if err == nil {
+					t.Fatal("loaded an agent this language cannot draw from")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(agent.tokens, c.Tokens) {
+				t.Errorf("arms %v, want %v", agent.tokens, c.Tokens)
+			}
+			if c.Policy == nil {
+				chance := &eachArm{known: known{t: t, c: drawCase{Decisions: c.Decisions}}}
+				if _, _, err := agent.replay(c.reward(t), 0, nil, chance, false); err != nil {
+					t.Fatal(err)
+				}
+				compareRewards(t, c, seen.rewards)
+				return
+			}
+			want := c.Expect.Picks
+			probabilities := [][]float64{nil}
+			into := any(&probabilities)
+			if c.TopK == nil {
+				want, into = []any{c.Expect.Pick}, &probabilities[0]
+			}
+			if err := json.Unmarshal(c.Expect.Probabilities, into); err != nil {
+				t.Fatal(err)
+			}
+			left.left = c.Decisions
+			picks, got, err := agent.replay(c.reward(t), c.topK(), nil, left, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(picks, want) {
+				t.Errorf("picked %v, want %v", picks, want)
+			}
+			if len(left.left) > 0 {
+				t.Errorf("decisions not used: %+v", left.left)
+			}
+			if len(got) != len(probabilities) {
+				t.Fatalf("%d slots, want %d", len(got), len(probabilities))
+			}
+			for slot := range got {
+				if !near(got[slot], probabilities[slot]) {
+					t.Errorf("slot %d probabilities %v, want %v", slot, got[slot], probabilities[slot])
+				}
+			}
+		})
+	}
+}
+
+func compareRewards(t *testing.T, c agentCase, rewards [][]float64) {
+	const last = batch - 1 // the draw that is the mean
+	want := c.Expect.Covariance
+	for i, row := range rewards {
+		if !within(row[last], c.Expect.Mean[i], 1) {
+			t.Errorf("arm %v has mean %v, want %v", c.Tokens[i], row[last], c.Expect.Mean[i])
+		}
+		for j, other := range rewards {
+			got := 0.0
+			for d := range row {
+				got += (row[d] - row[last]) * (other[d] - other[last])
+			}
+			if math.Abs(got-want[i][j]) > 1e-9*math.Sqrt(want[i][i]*want[j][j]) {
+				t.Errorf("arms %v and %v have covariance %v, want %v", c.Tokens[i], c.Tokens[j], got, want[i][j])
+			}
+		}
+	}
+}
+
+// TestPullsUseTheGivenRandomness holds Pull and PullWithProbabilities to what
+// the cases check.
+func TestPullsUseTheGivenRandomness(t *testing.T) {
+	for _, c := range agentCases(t) {
+		if c.Policy == nil || c.Expect.Refused {
+			continue
+		}
+		agent, err := c.load(build(t, *c.Policy, c.Parameters))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seeded := func() *rand.Rand { return rand.New(rand.NewPCG(3, 4)) }
+		for _, probabilities := range []bool{false, true} {
+			rng := seeded()
+			want, table, err := agent.replay(c.reward(t), c.topK(), rng, random{rng}, probabilities)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			var gotTable [][]float64
+			if rng = seeded(); probabilities {
+				got, gotTable, err = agent.both(c.reward(t), c.topK(), rng)
+			} else {
+				got, err = agent.pull(c.reward(t), c.topK(), rng)
+			}
+			if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotTable, table) {
+				t.Errorf("%s: %v %v, want %v %v, error %v", c.ID, got, gotTable, want, table, err)
+			}
+		}
+	}
+}
+
+func findAgent(t testing.TB, id string) agentCase {
+	for _, c := range agentCases(t) {
+		if c.ID == id {
+			return c
+		}
+	}
+	t.Fatalf("no case called %s", id)
+	return agentCase{}
+}
+
+// TestPicksFollowThePosterior pulls with real random numbers, and compares how
+// often each arm is picked with the probabilities reported.
+func TestPicksFollowThePosterior(t *testing.T) {
+	const pulls = 20_000
+	policy, err := NewThompsonSampling(pulls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
+		c := findAgent(t, id)
+		agent, err := c.load(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rng := rand.New(rand.NewPCG(5, 6))
+		_, table, err := agent.both(c.reward(t), 2, rng)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := newTable(2, len(c.Tokens))
+		for range pulls {
+			picks, err := agent.pull(c.reward(t), 2, rng)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for slot, token := range picks {
+				counts[slot][slices.Index(c.Tokens, token)]++
+			}
+		}
+		for slot, row := range counts {
+			for arm, n := range row {
+				if gap := math.Abs(n/pulls - table[slot][arm]); gap > 0.02 {
+					t.Errorf("%s: slot %d has arm %v in %v of pulls, reported %v", id, slot, c.Tokens[arm], n/pulls, table[slot][arm])
+				}
+			}
+		}
+	}
+}
+
+// keeping is a policy that still reads its draws after asking for more.
+type keeping struct{ *ThompsonSampling }
+
+func (keeping) SelectWithProbabilities(samples [][]float64, _ int, _ *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
+	before := fmt.Sprint(samples)
+	more, err := draw(1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fmt.Sprint(samples) != before || fmt.Sprint(more) == before {
+		return nil, nil, errors.New("the draws to decide from changed")
+	}
+	return []int{0}, nil, nil
+}
+
+func TestPolicyKeepsItsDraws(t *testing.T) {
+	agent, err := findAgent(t, "agents-lipschitz-nig-law").load(keeping{&ThompsonSampling{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := agent.both(nil, 0, rand.New(rand.NewPCG(1, 1))); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAgentIsShared(t *testing.T) {
+	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
+		agent, err := findAgent(t, id).load(&ThompsonSampling{300})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull := func(seed uint64) string {
+			picks, table, err := agent.both(nil, 2, rand.New(rand.NewPCG(seed, 0)))
+			return fmt.Sprint(picks, table, err)
+		}
+		var group sync.WaitGroup
+		for worker := range uint64(8) {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				for i := range uint64(20) {
+					if pull(i) != pull(i) {
+						t.Errorf("%s worker %d: the same seed pulled differently", id, worker)
+					}
+				}
+			}()
+		}
+		group.Wait()
+	}
+}
+
+func TestBadPulls(t *testing.T) {
+	policy := &ThompsonSampling{10}
+	rng := rand.New(rand.NewPCG(1, 1))
+	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := LoadLipschitzContextualAgent[int](modelPath("agent-lipschitz-nig.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classes, err := LoadAgent[int](modelPath("agent-dirichlet.safetensors"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []Row{{Values: make([]float64, 4)}, {Values: make([]float64, 4)}, {Values: make([]float64, 4)}}
+	returns := func(out ...[]float64) Reward[int] {
+		return func([]int, [][]float64) [][]float64 { return out }
+	}
+	one := []float64{1}
+	for name, c := range map[string]struct {
+		pull func() error
+		says string
+	}{
+		"context too narrow": {func() error { _, err := contextual.Pull(Row{Values: one}, nil, 0, rng); return err }, "arm 2: "},
+		"row missing":        {func() error { _, err := shared.Pull(rows[:2], nil, 0, rng); return err }, "2 rows for 3 arms"},
+		"negative slate":     {func() error { _, err := shared.Pull(rows, nil, -1, rng); return err }, "topK"},
+		"reward missing":     {func() error { _, err := shared.Pull(rows, returns(one, one), 0, rng); return err }, "2 arms, not 3"},
+		"reward too long": {func() error {
+			_, _, err := shared.PullWithProbabilities(rows, returns(one, one, []float64{1, 2}), 0, rng)
+			return err
+		}, "arm 2 has 2 rewards for 1 draws"},
+		"no reward for classes": {func() error { _, err := classes.Pull(nil, 0, rng); return err }, "3 rewards for 1 draws"},
+		"no draws": {func() error {
+			none := *shared
+			none.policy = &UpperConfidenceBound{}
+			_, err := none.Pull(rows, nil, 0, rng)
+			return err
+		}, "asked for 0 draws"},
+	} {
+		if err := c.pull(); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
+		}
+	}
+	if shared.Learner() == nil || contextual.Learner("b") != contextual.learners[1] || contextual.Learner("z") != nil || len(classes.Learner(20).Classes()) != 3 {
+		t.Error("wrong learner")
+	}
+	tokens := shared.Tokens()
+	if tokens[0] = 9; shared.Tokens()[0] != 3 {
+		t.Error("the caller changed the agent's tokens")
+	}
+}
+
+func TestTokensAreRead(t *testing.T) {
+	policy := &ThompsonSampling{10}
+	try := func(tokens string, load func(f *openFile) error) error {
+		f := takeApart(t, "agent-lipschitz-nig.safetensors")
+		f.replace(t, "state", `"arms": [3, 1, 2]`, `"arms": `+tokens)
+		return load(f)
+	}
+	for _, c := range []struct {
+		tokens string
+		load   func(f *openFile) error
+		says   string // of the error, if there should be one
+	}{
+		{`[1, 2.5]`, as[float64](t, policy, 1, 2.5), ""},
+		{`["a", "b"]`, as[string](t, policy, "a", "b"), ""},
+		{`[9007199254740993, 9007199254740992]`, as[int64](t, policy, 9007199254740993, 9007199254740992), ""},
+		{`[null, "a", 1.5, false]`, as[any](t, policy, nil, "a", 1.5, false), ""},
+		{`[1e+16]`, as[float64](t, policy, 1e16), ""},
+		{`[9007199254740993]`, as[float64](t, policy), "too large"},
+		{`[9007199254740993]`, as[any](t, policy), "too large"},
+		{`[1.5]`, as[int](t, policy), "arm token 1.5"},
+		{`["1"]`, as[int](t, policy), `arm token "1"`},
+		{`[null]`, as[float64](t, policy), "null is not a float64"},
+		{`[1, 1.0]`, as[float64](t, policy), "repeated"},
+		{`[[1]]`, as[any](t, policy), "[1] is not a"},
+		{`[{"a": 1}]`, as[any](t, policy), "is not a"},
+		{`[]`, as[any](t, policy), "no arms"},
+		{`{}`, as[any](t, policy), "arms: json"},
+		{`[1]`, as[any](t, nil), "no policy"},
+	} {
+		err := try(c.tokens, c.load)
+		if c.says == "" && err != nil || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) {
+			t.Errorf("tokens %s: error %v, want %q", c.tokens, err, c.says)
+		}
+	}
+}
+
+// as reads an agent whose tokens are T, and compares them.
+func as[T comparable](t *testing.T, policy Policy, want ...T) func(f *openFile) error {
+	return func(f *openFile) error {
+		text := f.bytes(t)
+		agent, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[T], error) {
+			return newLipschitzContextualAgent[T](file, state, serving, policy)
+		})
+		if err == nil && !slices.Equal(agent.Tokens(), want) {
+			return fmt.Errorf("tokens %v, want %v", agent.Tokens(), want)
+		}
+		return err
+	}
+}
+
+func TestWrongAgentsAreRefused(t *testing.T) {
+	policy := &ThompsonSampling{10}
+	loaders := map[string]func(path string) error{
+		"learner":    func(path string) error { _, err := LoadLearner(path); return err },
+		"agent":      func(path string) error { _, err := LoadAgent[any](path, policy); return err },
+		"contextual": func(path string) error { _, err := LoadContextualAgent[any](path, policy); return err },
+		"lipschitz":  func(path string) error { _, err := LoadLipschitzContextualAgent[any](path, policy); return err },
+	}
+	for _, c := range []struct{ file, loader, says string }{
+		{"agent-normal", "learner", "holds an agent"},
+		{"agent-lipschitz-nig", "learner", "holds an agent"},
+		{"nig", "agent", "holds one learner"},
+		{"nig", "contextual", "holds one learner"},
+		{"nig", "lipschitz", "holds one learner"},
+		{"agent-lipschitz-nig", "agent", "share one learner"},
+		{"agent-lipschitz-nig", "contextual", "share one learner"},
+		{"agent-normal", "lipschitz", "has its own learner"},
+		{"agent-contextual-normal", "agent", "without contexts: arm 2"},
+		{"agent-normal", "contextual", ""},
+	} {
+		err := loaders[c.loader](modelPath(c.file + ".safetensors"))
+		if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s as %s: error %v, want %q", c.file, c.loader, err, c.says)
+		}
+	}
+	for name, damage := range map[string]struct {
+		part, old, new, says string
+	}{
+		"later agent":   {"state", `{"v": 1, "arms"`, `{"v": 2, "arms"`, "version 2"},
+		"later serving": {"serving", `{"v": 1, "arms"`, `{"v": 3, "arms"`, "version 3"},
+		"arm missing":   {"serving", `"arms": [{"v": 1}, `, `"arms": [`, "3 arms and serving data for 2"},
+		"arms of text":  {"serving", `"arms": [`, `"arms": "all", "was": [`, "arms: json"},
+		"own draws":     {"serving", `"arms": [{"v": 1}, `, `"arms": [null, `, `arm "b": the learner's Python class`},
+	} {
+		f := takeApart(t, "agent-gamma.safetensors")
+		f.replace(t, damage.part, damage.old, damage.new)
+		text := f.bytes(t)
+		_, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
+			return newAgent[any](file, state, serving, policy)
+		})
+		if err == nil || !strings.Contains(err.Error(), damage.says) {
+			t.Errorf("%s: error %v, want one about %q", name, err, damage.says)
+		}
+	}
+	if _, err := LoadAgent[any](modelPath("none"), policy); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no file: error %v", err)
+	}
+}
+
+func ExampleLipschitzContextualAgent() {
+	policy, err := NewThompsonSampling(1000)
+	if err != nil {
+		panic(err)
+	}
+	// Python's agent has a price for each arm, and learned what customers pay for
+	agent, err := LoadLipschitzContextualAgent[float64]("../../conformance/models/agent-lipschitz-gamma.safetensors", policy)
+	if err != nil {
+		panic(err)
+	}
+	// one row per arm: here the price is the only feature
+	prices := agent.Tokens()
+	rows := make([]Row, len(prices))
+	for i, price := range prices {
+		rows[i] = Row{Values: []float64{price}}
+	}
+	// this customer is never charged more than 2
+	const limit = 2
+	revenue := func(prices []float64, samples [][]float64) [][]float64 {
+		for i, price := range prices {
+			for draw := range samples[i] {
+				if samples[i][draw] *= price; price > limit {
+					samples[i][draw] = math.Inf(-1)
+				}
+			}
+		}
+		return samples
+	}
+	picks, probabilities, err := agent.PullWithProbabilities(rows, revenue, 0, rand.New(rand.NewPCG(1, 2)))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("charge %v, one of %v picked with probabilities %.2f\n", picks[0], prices, probabilities[0])
+	// Output: charge 1, one of [3 1 2] picked with probabilities [0.00 0.76 0.24]
+}

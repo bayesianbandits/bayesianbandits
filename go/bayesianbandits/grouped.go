@@ -118,8 +118,7 @@ func newGrouped(prior []float64, groups []json.Number, values []float64) (groupe
 		if err != nil {
 			return m, fmt.Errorf("group %s: %w", group, err)
 		}
-		// Python tells whole numbers this large apart, and a float64 does not
-		if !strings.ContainsAny(group.String(), ".eE") && math.Abs(key) >= 1<<53 {
+		if rounded(group.String(), key) {
 			return m, fmt.Errorf("group %s is too large", group)
 		}
 		if _, repeated := m.groups[key]; repeated {
@@ -128,6 +127,12 @@ func newGrouped(prior []float64, groups []json.Number, values []float64) (groupe
 		m.groups[key] = values[i*n : (i+1)*n]
 	}
 	return m, nil
+}
+
+// rounded is whether x may be a neighbour of the whole number in text. Python
+// tells those this large apart, and a float64 does not.
+func rounded(text string, x float64) bool {
+	return !strings.ContainsAny(text, ".eE") && math.Abs(x) >= 1<<53
 }
 
 func checkPositive(parameters ...float64) error {

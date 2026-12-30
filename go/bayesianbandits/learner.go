@@ -40,6 +40,13 @@ type law interface {
 // It reads only what drawing needs, and refuses a learner whose Python class
 // draws in its own way.
 func LoadLearner(path string) (*Learner, error) {
+	return load(path, newLearner)
+}
+
+// A builder makes a model from a file's state and serving data.
+type builder[M any] func(file *tensorFile, state, serving json.RawMessage) (*M, error)
+
+func load[M any](path string, build builder[M]) (*M, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -49,14 +56,14 @@ func LoadLearner(path string) (*Learner, error) {
 	if err != nil {
 		return nil, err
 	}
-	learner, err := readLearner(file, info.Size())
+	model, err := read(file, info.Size(), build)
 	if err != nil {
 		return nil, fmt.Errorf("bayesianbandits: %s: %w", path, err)
 	}
-	return learner, nil
+	return model, nil
 }
 
-func readLearner(r io.ReaderAt, size int64) (*Learner, error) {
+func read[M any](r io.ReaderAt, size int64, build builder[M]) (*M, error) {
 	file, err := openTensors(r, size)
 	if err != nil {
 		return nil, err
@@ -70,7 +77,7 @@ func readLearner(r io.ReaderAt, size int64) (*Learner, error) {
 	if file.metadata["serving"] == "" {
 		return nil, errors.New("holds only a state_dict, so save it again with the current Python release")
 	}
-	return newLearner(file, []byte(file.metadata["state"]), []byte(file.metadata["serving"]))
+	return build(file, []byte(file.metadata["state"]), []byte(file.metadata["serving"]))
 }
 
 // newLearner builds one learner from its part of the state and of the serving
@@ -81,7 +88,7 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 		return nil, fmt.Errorf("state: %w", err)
 	}
 	if kind.Family == "" {
-		return nil, errors.New("holds an agent, not one learner")
+		return nil, errors.New("holds an agent, not one learner, so load it as one")
 	}
 	var block *struct{ V int }
 	if err := json.Unmarshal(serving, &block); err != nil {

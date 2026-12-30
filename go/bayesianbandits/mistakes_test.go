@@ -91,7 +91,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"rows of L in feature order", "gaussian.go", "l.known = append(l.known, l.g.rows[at])", "l.known = append(l.known, int32(at))"},
 	{"feature taken for the row before's", "gaussian.go", "if before[i].feature != feature {", "if before[i].feature < 0 {"},
 	{"repeated feature met anew", "gaussian.go", "index, met := indices[feature]", "index, met := indices[-1]"},
-	{"rows missed after a cancelled entry", "gaussian.go", "for _, i := range g.column(j)[1:] {\n\t\t\t\t\ts.marks", "for _, i := range g.column(j)[1:min(2, len(g.column(j)))] {\n\t\t\t\t\ts.marks"},
+	{"rows missed after a cancelled entry", "gaussian.go", "for _, i := range g.column(j)[1:] {\n\t\t\t\t\tmarks", "for _, i := range g.column(j)[1:min(2, len(g.column(j)))] {\n\t\t\t\t\tmarks"},
 	{"rows assumed marked", "gaussian.go", "if j != last+1 || !g.continues(j) {", "if j != last+1 {"},
 	{"next list taken for a shared one", "gaussian.go", " && len(g.column(j)) == len(g.column(j-1))-1", ""},
 	{"next list taken for a marked one", "gaussian.go", "if j != last+1 || !g.continues(j) {", "if j != last+1 || g.start[j] != g.start[last]+1 {"},
@@ -107,7 +107,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"root of a negative pivot", "gaussian.go", "if left > 0 {", "if true {"},
 	{"twin arms' column kept", "gaussian.go", "\t\t\t\trow[j] = 0\n\t\t\t}\n\t\t}\n\t\tleft", "\t\t\t}\n\t\t}\n\t\tleft"},
 	{"scratch space left dirty", "gaussian.go", "\tclear(s.cells)\n", ""},
-	{"marks left behind", "gaussian.go", "s.marks[w] &= s.marks[w] - 1", "s.marks[w] &= s.marks[w] - 1; if len(s.reached) == 9 { break }"},
+	{"marks left behind", "gaussian.go", "marks[w] &= marks[w] - 1", "marks[w] &= marks[w] - 1; if len(s.reached) == 9 { break }"},
 	{"L solved without its diagonal", "gaussian.go", "scale(rows[n], 1/values[n][0])", "scale(rows[n], 1)"},
 	{"a solve per draw when rows are fewer", "gaussian.go", "size < min(len(l.known), len(l.mean))", "size < 0"},
 
@@ -115,7 +115,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"unseen group has the first group's posterior", "grouped.go", "out[i] = m.prior", "out[i] = m.groups[1]"},
 	{"every group has the first one's posterior", "grouped.go", "m.groups[key] = values[i*n : (i+1)*n]", "m.groups[key] = values[i*0 : n]"},
 	{"every draw in the first place", "grouped.go", "out[i][draw*n:(draw+1)*n]", "out[i][draw*0:n]"},
-	{"whole groups rounded together", "grouped.go", "math.Abs(key) >= 1<<53", "math.Abs(key) > 1<<53"},
+	{"whole groups rounded together", "grouped.go", "math.Abs(x) >= 1<<53", "math.Abs(x) > 1<<53"},
 
 	{"custom learner drawn as a normal", "learner.go", "if block == nil {\n\t\treturn", "if block == nil {\n\t\tblock = new(struct{ V int }); block.V = 1\n\t}\n\tif false {\n\t\treturn"},
 	{"last buffer read past the end", "safetensors.go", "x.chunk[:min(len(x.chunk), x.left*x.width)]", "x.chunk"},
@@ -128,6 +128,32 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"chi-square of twice the degrees", "random.go", "2 * r.gamma(df/2)", "2 * r.gamma(df)"},
 	{"classes not normalised", "random.go", "out[i] /= total", "out[i] /= 1"},
 	{"small classes underflow", "random.go", "math.Exp(x - largest)", "math.Exp(x)"},
+
+	{"arms given each other's learners", "agent.go", "newLearner(file, arm[1], blocks[i])", "newLearner(file, arms[len(arms)-1-i][1], blocks[len(arms)-1-i])"},
+	{"arm drawn from another's serving data", "agent.go", "newLearner(file, arm[1], blocks[i])", "newLearner(file, arm[1], blocks[len(arms)-1-i])"},
+	{"arms that share a learner drawn alone", "agent.go", "	p, err := a.learner.Posterior(rows)\n	return []*Posterior{p}, err", "	out := make([]*Posterior, len(rows))\n	for i := range rows {\n		p, err := a.learner.Posterior(rows[i : i+1])\n		if err != nil {\n			return nil, err\n		}\n		out[i] = p\n	}\n	return out, nil"},
+	{"agent without a context has 0 for it", "agent.go", "Row{Values: []float64{1}}", "Row{Values: []float64{0}}"},
+	{"no reward for the deciding draw", "agent.go", "if reward != nil {", "if reward != nil && samples[0] != nil && size != c.policy.SamplesNeeded() {"},
+	{"no reward for later draws", "agent.go", "if reward != nil {", "if reward != nil && size == c.policy.SamplesNeeded() {"},
+	{"reward's result ignored", "agent.go", "samples = reward(c.tokens, samples)", "reward(c.tokens, samples)"},
+	{"deciding draws overwritten", "agent.go", "	cells = nil", "	_ = cells"},
+	{"rewards for some arms accepted", "agent.go", "if len(samples) != len(c.tokens) {", "if false {"},
+	{"rewards of another length accepted", "agent.go", "if len(row) != size {", "if false {"},
+	{"policy that wants no draws", "agent.go", "if size < 1 {", "if false {"},
+	{"every slot given the first pick", "agent.go", "tokens[slot] = c.tokens[arm]", "tokens[slot] = c.tokens[picks[0]+0*arm]"},
+	{"slate always one arm", "agent.go", "c.policy.Select(samples, topK, rng)", "c.policy.Select(samples, 0*topK, rng)"},
+	{"slate's probabilities for one arm", "agent.go", "c.policy.SelectWithProbabilities(samples, topK, rng, draw)", "c.policy.SelectWithProbabilities(samples, 0*topK, rng, draw)"},
+	{"row missing", "agent.go", "if len(rows) != len(a.tokens) {", "if len(rows) > len(a.tokens) {"},
+	{"token of null read as zero", "agent.go", "any(*token) != nil && string(text)", "false && string(text)"},
+	{"token rounded", "agent.go", "ok && rounded(string(text), x)", "ok && false && rounded(string(text), x)"},
+	{"token repeated", "agent.go", "if seen[*token] {", "if false {"},
+	{"token of a list", "agent.go", "text[0] == '[' ||", "false ||"},
+	{"later agent version", "agent.go", "if s.V != 1 ||", "if"},
+	{"later version of an agent's serving data", "agent.go", "|| block.V != 1 {", "{"},
+	{"agent's tokens given away", "agent.go", "(a *LipschitzContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }", "(a *LipschitzContextualAgent[T]) Tokens() []T { return a.tokens }"},
+	{"last of four columns not subtracted for one row", "gaussian.go", "+ c[k]*u + d[k]*v", "+ c[k]*u + 0*d[k]*v"},
+	{"wrong part of a column subtracted for one row", "gaussian.go", "column := values[c][n-c:][:m]", "column := values[c][n-c-1:][:m]"},
+	{"scratch of a smaller model", "gaussian.go", "if words > len(s.marks) {", "if len(s.marks) == 0 {"},
 }
 
 func TestMistakesAreCaught(t *testing.T) {
@@ -160,8 +186,10 @@ func TestMistakesAreCaught(t *testing.T) {
 			switch m.file {
 			case "random.go":
 				test = "Test(PicksFollowProbabilities|RandomSlates|RandomVariates)"
+			case "agent.go":
+				test = "Test(AgentCases|PullsUse.*|PolicyKeeps.*|BadPulls|Tokens.*|WrongAgents.*)"
 			case "gaussian.go", "grouped.go", "learner.go", "safetensors.go":
-				test = "Test(DrawCases|EveryDraw.*|OneDraw.*|DependentRows|LongTensors|Damaged.*|CutOff.*)"
+				test = "Test(DrawCases|EveryDraw.*|OneDraw.*|DependentRows|Scratch.*|LongTensors|Damaged.*|CutOff.*)"
 			}
 			out, err := exec.Command("go", "test", "-count=1", "-vet=off", "-timeout=60s", "-overlay", overlay, "-run", "^"+test+"$", ".").CombinedOutput()
 			if err == nil {

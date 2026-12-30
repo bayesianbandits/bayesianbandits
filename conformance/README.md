@@ -4,12 +4,13 @@ Recorded answers that every language's implementation has to give. They are only
 
 - `policies/*.json`: one file per policy, one context per case.
 - `draws/*.json`: one file per model, some rows to draw at per case.
-- `models/*.safetensors`: the files `save_state` wrote for the draw cases.
+- `agents/*.json`: one file per agent, one pull per case.
+- `models/*.safetensors`: the files `save_state` wrote for the draw and agent cases.
 - `support.json`: what a language leaves out, and why.
-- `generate.py`, `generate_draws.py`: record cases from the Python library.
+- `generate.py`, `generate_draws.py`, `generate_agents.py`: record cases from the Python library.
 - `changed.py`: lists recorded answers that a branch changes.
 
-Python runs them in `tests/test_conformance.py`, Go in `go/bayesianbandits/conformance_test.go` and `draws_test.go`.
+Python runs them in `tests/test_conformance.py`, Go in `conformance_test.go`, `draws_test.go` and `agent_test.go` in `go/bayesianbandits`.
 
 ## A policy case
 
@@ -62,15 +63,42 @@ For the Gamma and Dirichlet models, `expect` has `samples[row][draw]`. The decis
 
 Means, covariances and samples must match to 1e-9, a covariance relative to the two standard deviations. A test should also take the rows two at a time: a mistake in which parts of the factor a feature needs is hidden when the other rows need them too.
 
+## An agent case
+
+A language loads the case's file as its `agent` and pulls once, for one context.
+
+| Key | Meaning |
+| --- | --- |
+| `agent`, `learners` | the Python class, and the constructor arguments of each arm's learner or of the one they share |
+| `file`, `sha256` | the agent in `models/` |
+| `tokens` | the arms' action tokens, in the file's order |
+| `features`, `rows` | as in a draw case. `Agent` has no rows, `ContextualAgent` has the context, and `LipschitzContextualAgent` has what its featurizer makes for each arm |
+| `policy`, `parameters`, `top_k` | as in a policy case |
+| `reward` | the reward function, or null |
+| `decisions` | the random numbers and choices, in order |
+| `expect` | the token or tokens picked and their `probabilities`, or `refused` |
+
+The rewards are
+
+- `price`: the draw times the arm's token
+- `price to 2`: the same, but `-Infinity` for a token over 2
+- `share`: the draw over the total of all arms in that draw
+- `class`: the probability of class 1, plus twice that of class 2
+
+The deciding draws come first, all of one arm's before the next arm's. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last.
+
+A case without a `policy` has Gaussian learners. Its `expect` is the `mean` and `covariance` of the rewards a policy is given, found as in a draw case. Learners take turns with the normals, so arms with their own learner have no covariance. There is one `chi_square` for each learner that needs one.
+
 ## Changing them
 
-Add inputs to `recipes()` in `generate.py` or `generate_draws.py`, then run
+Add inputs to `recipes()` in the one that makes them, then run
 
 ```bash
 uv run python conformance/generate.py
 uv run python conformance/generate_draws.py
+uv run python conformance/generate_agents.py
 ```
 
-They only write new cases. `generate.py` refuses one whose answer depends on rounding. To change a recorded answer, name the case with `--update`, or for draws the model file. CI then fails until a maintainer adds the `expected-answers-approved` label to the pull request.
+They only write new cases. `generate.py` refuses one whose answer depends on rounding. To change a recorded answer, name the case with `--update`, or for draws and agents the model file. CI then fails until a maintainer adds the `expected-answers-approved` label to the pull request.
 
 When running Go's tests by hand, use `go test -count=1 ./...`. Go caches a pass, and doesn't notice that files outside its module changed.

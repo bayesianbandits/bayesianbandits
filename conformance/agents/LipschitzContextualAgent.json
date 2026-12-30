@@ -1,0 +1,329 @@
+[
+  {
+    "id": "agents-lipschitz-nig-law",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "NormalInverseGammaRegressor", "parameters": {"mu": 0.5, "lam": 2.0, "a": 3.0, "b": 2.0, "sparse": true}}
+    ],
+    "file": "agent-lipschitz-nig.safetensors",
+    "features": 4,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 1.0], [2, 3.0]],
+      [[0, 1.0], [2, 1.0]],
+      [[1, 1.0], [2, 2.0]]
+    ],
+    "policy": null,
+    "parameters": {},
+    "reward": "price",
+    "top_k": null,
+    "sha256": "b02539d662145a7b10ddec48a281d0eef1ebb7325acf36deebc4cffa2de79332",
+    "decisions": [
+      {"chi_square": 3.0, "df": 12.0}
+    ],
+    "expect": {"mean": [-0.5321945874684566, 0.2498311989827616, -1.0708537902211577], "covariance": [[58.66629515107296, 6.312869886112973, 26.56930440789613], [6.312869886112973, 0.9216558978874977, 2.2419888008273694], [26.56930440789613, 2.2419888008273694, 16.29550511782901]]}
+  },
+  {
+    "id": "agents-lipschitz-gamma-pick",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "GammaRegressor", "parameters": {"alpha": 2.0, "beta": 1.0}}
+    ],
+    "file": "agent-lipschitz-gamma.safetensors",
+    "features": 1,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 3.0]],
+      [[0, 1.0]],
+      [[0, 2.0]]
+    ],
+    "policy": "ThompsonSampling",
+    "parameters": {"propensity_samples": 12},
+    "reward": null,
+    "top_k": null,
+    "sha256": "0581e9d59d36b08c9753a87fc30b81737135c84b1efd2027f832da793c55fbb9",
+    "decisions": [
+      {"gamma": 2.153807, "shape": 2.0},
+      {"gamma": 6.490222, "shape": 6.0},
+      {"gamma": 4.435161, "shape": 3.0},
+      {"gamma": 1.065128, "shape": 2.0},
+      {"gamma": 2.183022, "shape": 2.0},
+      {"gamma": 1.70363, "shape": 2.0},
+      {"gamma": 0.885238, "shape": 2.0},
+      {"gamma": 1.118518, "shape": 2.0},
+      {"gamma": 1.718475, "shape": 2.0},
+      {"gamma": 0.847306, "shape": 2.0},
+      {"gamma": 1.6772, "shape": 2.0},
+      {"gamma": 3.957666, "shape": 2.0},
+      {"gamma": 1.451065, "shape": 2.0},
+      {"gamma": 1.957973, "shape": 2.0},
+      {"gamma": 1.513367, "shape": 2.0},
+      {"gamma": 3.41033, "shape": 6.0},
+      {"gamma": 12.053035, "shape": 6.0},
+      {"gamma": 7.39616, "shape": 6.0},
+      {"gamma": 2.5792, "shape": 6.0},
+      {"gamma": 5.930154, "shape": 6.0},
+      {"gamma": 4.190899, "shape": 6.0},
+      {"gamma": 3.702107, "shape": 6.0},
+      {"gamma": 5.897014, "shape": 6.0},
+      {"gamma": 4.544876, "shape": 6.0},
+      {"gamma": 8.063806, "shape": 6.0},
+      {"gamma": 3.933533, "shape": 6.0},
+      {"gamma": 4.554853, "shape": 6.0},
+      {"gamma": 1.271431, "shape": 3.0},
+      {"gamma": 2.634037, "shape": 3.0},
+      {"gamma": 2.186214, "shape": 3.0},
+      {"gamma": 3.137399, "shape": 3.0},
+      {"gamma": 1.236294, "shape": 3.0},
+      {"gamma": 1.97478, "shape": 3.0},
+      {"gamma": 4.109184, "shape": 3.0},
+      {"gamma": 3.104025, "shape": 3.0},
+      {"gamma": 2.209717, "shape": 3.0},
+      {"gamma": 4.093354, "shape": 3.0},
+      {"gamma": 4.413481, "shape": 3.0},
+      {"gamma": 0.904999, "shape": 3.0}
+    ],
+    "expect": {
+      "pick": 1,
+      "probabilities": [0.07692307692307693, 0.9230769230769231, 0.0]
+    }
+  },
+  {
+    "id": "agents-lipschitz-gamma-share",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "GammaRegressor", "parameters": {"alpha": 2.0, "beta": 1.0}}
+    ],
+    "file": "agent-lipschitz-gamma.safetensors",
+    "features": 1,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 3.0]],
+      [[0, 1.0]],
+      [[0, 2.0]]
+    ],
+    "policy": "ThompsonSampling",
+    "parameters": {"propensity_samples": 12},
+    "reward": "share",
+    "top_k": 2,
+    "sha256": "0581e9d59d36b08c9753a87fc30b81737135c84b1efd2027f832da793c55fbb9",
+    "decisions": [
+      {"gamma": 2.153807, "shape": 2.0},
+      {"gamma": 6.490222, "shape": 6.0},
+      {"gamma": 4.435161, "shape": 3.0},
+      {"gamma": 1.065128, "shape": 2.0},
+      {"gamma": 2.183022, "shape": 2.0},
+      {"gamma": 1.70363, "shape": 2.0},
+      {"gamma": 0.885238, "shape": 2.0},
+      {"gamma": 1.118518, "shape": 2.0},
+      {"gamma": 1.718475, "shape": 2.0},
+      {"gamma": 0.847306, "shape": 2.0},
+      {"gamma": 1.6772, "shape": 2.0},
+      {"gamma": 3.957666, "shape": 2.0},
+      {"gamma": 1.451065, "shape": 2.0},
+      {"gamma": 1.957973, "shape": 2.0},
+      {"gamma": 1.513367, "shape": 2.0},
+      {"gamma": 3.41033, "shape": 6.0},
+      {"gamma": 12.053035, "shape": 6.0},
+      {"gamma": 7.39616, "shape": 6.0},
+      {"gamma": 2.5792, "shape": 6.0},
+      {"gamma": 5.930154, "shape": 6.0},
+      {"gamma": 4.190899, "shape": 6.0},
+      {"gamma": 3.702107, "shape": 6.0},
+      {"gamma": 5.897014, "shape": 6.0},
+      {"gamma": 4.544876, "shape": 6.0},
+      {"gamma": 8.063806, "shape": 6.0},
+      {"gamma": 3.933533, "shape": 6.0},
+      {"gamma": 4.554853, "shape": 6.0},
+      {"gamma": 1.271431, "shape": 3.0},
+      {"gamma": 2.634037, "shape": 3.0},
+      {"gamma": 2.186214, "shape": 3.0},
+      {"gamma": 3.137399, "shape": 3.0},
+      {"gamma": 1.236294, "shape": 3.0},
+      {"gamma": 1.97478, "shape": 3.0},
+      {"gamma": 4.109184, "shape": 3.0},
+      {"gamma": 3.104025, "shape": 3.0},
+      {"gamma": 2.209717, "shape": 3.0},
+      {"gamma": 4.093354, "shape": 3.0},
+      {"gamma": 4.413481, "shape": 3.0},
+      {"gamma": 0.904999, "shape": 3.0}
+    ],
+    "expect": {
+      "picks": [1, 3],
+      "probabilities": [
+        [0.07692307692307693, 0.9230769230769231, 0.0],
+        [0.7692307692307693, 0.07692307692307693, 0.15384615384615385]
+      ]
+    }
+  },
+  {
+    "id": "agents-lipschitz-gamma-limit",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "GammaRegressor", "parameters": {"alpha": 2.0, "beta": 1.0}}
+    ],
+    "file": "agent-lipschitz-gamma.safetensors",
+    "features": 1,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 3.0]],
+      [[0, 1.0]],
+      [[0, 2.0]]
+    ],
+    "policy": "ThompsonSampling",
+    "parameters": {"propensity_samples": 12},
+    "reward": "price to 2",
+    "top_k": null,
+    "sha256": "0581e9d59d36b08c9753a87fc30b81737135c84b1efd2027f832da793c55fbb9",
+    "decisions": [
+      {"gamma": 2.153807, "shape": 2.0},
+      {"gamma": 6.490222, "shape": 6.0},
+      {"gamma": 4.435161, "shape": 3.0},
+      {"gamma": 1.065128, "shape": 2.0},
+      {"gamma": 2.183022, "shape": 2.0},
+      {"gamma": 1.70363, "shape": 2.0},
+      {"gamma": 0.885238, "shape": 2.0},
+      {"gamma": 1.118518, "shape": 2.0},
+      {"gamma": 1.718475, "shape": 2.0},
+      {"gamma": 0.847306, "shape": 2.0},
+      {"gamma": 1.6772, "shape": 2.0},
+      {"gamma": 3.957666, "shape": 2.0},
+      {"gamma": 1.451065, "shape": 2.0},
+      {"gamma": 1.957973, "shape": 2.0},
+      {"gamma": 1.513367, "shape": 2.0},
+      {"gamma": 3.41033, "shape": 6.0},
+      {"gamma": 12.053035, "shape": 6.0},
+      {"gamma": 7.39616, "shape": 6.0},
+      {"gamma": 2.5792, "shape": 6.0},
+      {"gamma": 5.930154, "shape": 6.0},
+      {"gamma": 4.190899, "shape": 6.0},
+      {"gamma": 3.702107, "shape": 6.0},
+      {"gamma": 5.897014, "shape": 6.0},
+      {"gamma": 4.544876, "shape": 6.0},
+      {"gamma": 8.063806, "shape": 6.0},
+      {"gamma": 3.933533, "shape": 6.0},
+      {"gamma": 4.554853, "shape": 6.0},
+      {"gamma": 1.271431, "shape": 3.0},
+      {"gamma": 2.634037, "shape": 3.0},
+      {"gamma": 2.186214, "shape": 3.0},
+      {"gamma": 3.137399, "shape": 3.0},
+      {"gamma": 1.236294, "shape": 3.0},
+      {"gamma": 1.97478, "shape": 3.0},
+      {"gamma": 4.109184, "shape": 3.0},
+      {"gamma": 3.104025, "shape": 3.0},
+      {"gamma": 2.209717, "shape": 3.0},
+      {"gamma": 4.093354, "shape": 3.0},
+      {"gamma": 4.413481, "shape": 3.0},
+      {"gamma": 0.904999, "shape": 3.0}
+    ],
+    "expect": {
+      "pick": 1,
+      "probabilities": [0.0, 0.7692307692307693, 0.23076923076923078]
+    }
+  },
+  {
+    "id": "agents-lipschitz-gamma-greedy",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "GammaRegressor", "parameters": {"alpha": 2.0, "beta": 1.0}}
+    ],
+    "file": "agent-lipschitz-gamma.safetensors",
+    "features": 1,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 3.0]],
+      [[0, 1.0]],
+      [[0, 2.0]]
+    ],
+    "policy": "EpsilonGreedy",
+    "parameters": {"epsilon": 0.6, "samples": 3},
+    "reward": "price",
+    "top_k": null,
+    "sha256": "0581e9d59d36b08c9753a87fc30b81737135c84b1efd2027f832da793c55fbb9",
+    "decisions": [
+      {"gamma": 2.153807, "shape": 2.0},
+      {"gamma": 2.13069, "shape": 2.0},
+      {"gamma": 3.129989, "shape": 2.0},
+      {"gamma": 4.48216, "shape": 6.0},
+      {"gamma": 6.579581, "shape": 6.0},
+      {"gamma": 5.734595, "shape": 6.0},
+      {"gamma": 1.635771, "shape": 3.0},
+      {"gamma": 1.954307, "shape": 3.0},
+      {"gamma": 2.73206, "shape": 3.0},
+      {"uniform": 0.050046},
+      {"integer": 1, "below": 3}
+    ],
+    "expect": {
+      "pick": 1,
+      "probabilities": [0.6, 0.19999999999999998, 0.19999999999999998]
+    }
+  },
+  {
+    "id": "agents-lipschitz-dirichlet-slate",
+    "agent": "LipschitzContextualAgent",
+    "learners": [
+      {"model": "DirichletClassifier", "parameters": {"alphas": [[0, 1.0], [1, 2.0], [2, 0.5]]}}
+    ],
+    "file": "agent-lipschitz-dirichlet.safetensors",
+    "features": 1,
+    "tokens": [3, 1, 2],
+    "rows": [
+      [[0, 3.0]],
+      [[0, 1.0]],
+      [[0, 2.0]]
+    ],
+    "policy": "ThompsonSampling",
+    "parameters": {"propensity_samples": 12},
+    "reward": "class",
+    "top_k": 2,
+    "sha256": "d7427509fc21c4af19c3405a79b84164deb748981c5a2da7316b5eb8a696e017",
+    "decisions": [
+      {"dirichlet": [0.25424, 0.7033, 0.04246], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.517122, 0.423467, 0.059411], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.346416, 0.403647, 0.249937], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.24371, 0.714845, 0.041445], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.657881, 0.336141, 0.005979], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.191162, 0.489206, 0.319632], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.041981, 0.954605, 0.003413], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.644196, 0.159686, 0.196119], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.162175, 0.525201, 0.312624], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.519661, 0.189623, 0.290716], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.801881, 0.198099, 1.9e-05], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.44307, 0.517436, 0.039494], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.822901, 0.101979, 0.07512], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.243231, 0.641818, 0.114951], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.320662, 0.653559, 0.025779], "concentration": [1.0, 2.0, 0.5]},
+      {"dirichlet": [0.094051, 0.898078, 0.007871], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.429181, 0.570812, 6e-06], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.616899, 0.268316, 0.114785], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.370987, 0.583835, 0.045177], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.751516, 0.136253, 0.112231], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.606124, 0.320231, 0.073645], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.973834, 0.017247, 0.00892], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.279318, 0.438759, 0.281923], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.526231, 0.467374, 0.006395], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.631523, 0.362675, 0.005802], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.69618, 0.149277, 0.154544], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.211015, 0.098067, 0.690917], "concentration": [2.0, 2.0, 0.5]},
+      {"dirichlet": [0.069367, 0.57294, 0.357693], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.025138, 0.897236, 0.077626], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.175794, 0.5572, 0.267006], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.206147, 0.379734, 0.414119], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.356367, 0.580776, 0.062858], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.568788, 0.230635, 0.200578], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.7322, 0.165594, 0.102206], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.13005, 0.392215, 0.477735], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.160618, 0.62478, 0.214603], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.385374, 0.266632, 0.347994], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.056173, 0.810479, 0.133348], "concentration": [1.0, 3.0, 1.5]},
+      {"dirichlet": [0.398411, 0.427631, 0.173958], "concentration": [1.0, 3.0, 1.5]}
+    ],
+    "expect": {
+      "picks": [2, 3],
+      "probabilities": [
+        [0.23076923076923078, 0.07692307692307693, 0.6923076923076923],
+        [0.38461538461538464, 0.3076923076923077, 0.3076923076923077]
+      ]
+    }
+  }
+]

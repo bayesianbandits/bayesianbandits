@@ -46,10 +46,10 @@ Saved baselines go to `.benchmarks/`.
 
 ## Go module and conformance cases
 
-`go/bayesianbandits/` reimplements the policies, and draws from models `save_state` wrote. `conformance/` holds the recorded answers both languages must give (see its README).
+`go/bayesianbandits/` reimplements the policies and agents, for files `save_state` wrote. `conformance/` holds the recorded answers both languages must give (see its README).
 
 - **Go tests**: `cd go/bayesianbandits && go test -count=1 ./...` (without `-count=1`, Go reuses a pass after the cases change)
-- A change in Python to a policy, to how a model draws or to what `save_state` writes needs new cases, and the same change in Go or a reason in `conformance/support.json`
+- A change in Python to a policy, to how a model draws, to an agent's pull or to what `save_state` writes needs new cases, and the same change in Go or a reason in `conformance/support.json`
 - Never change a recorded answer to make a test pass. Ask the maintainer first
 
 ## Project Structure

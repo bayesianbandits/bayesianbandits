@@ -1,9 +1,10 @@
 // Package bayesianbandits chooses arms the way the Python library
 // bayesianbandits does, for services that serve models Python trained.
 //
-// LoadLearner reads a model that Python wrote with save_state, and its Posterior
-// draws from it. A Policy takes one context's draws, samples[arm][draw], and
-// returns the chosen arms by index. The answers in the repository's conformance
+// LoadAgent, LoadContextualAgent and LoadLipschitzContextualAgent read an agent
+// that Python wrote with save_state, and pull from it for one context at a time.
+// Underneath, LoadLearner reads a single model, whose Posterior makes draws, and
+// a Policy chooses arms from them. The answers in the repository's conformance
 // folder hold both languages to the same behaviour.
 package bayesianbandits
 
@@ -133,7 +134,10 @@ func sum(x []float64) float64 {
 
 // newTable is a zeroed rows-by-columns table.
 func newTable(rows, columns int) [][]float64 {
-	cells := make([]float64, rows*columns)
+	return split(make([]float64, rows*columns), rows, columns)
+}
+
+func split(cells []float64, rows, columns int) [][]float64 {
 	out := make([][]float64, rows)
 	for i := range out {
 		out[i] = cells[i*columns : (i+1)*columns]

@@ -56,7 +56,7 @@ class UnitNormals:
         return z
 
     def chisquare(self, df: float, size: int) -> Any:
-        self.decisions = [{"chi_square": self.chi_square, "df": float(df)}]
+        self.decisions.append({"chi_square": self.chi_square, "df": float(df)})
         return np.full(size, self.chi_square)
 
 

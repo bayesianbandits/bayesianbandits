@@ -17,15 +17,8 @@ type drawCase struct {
 	File      string
 	Features  int
 	Rows      [][][2]float64
-	Decisions []struct {
-		ChiSquare     float64 `json:"chi_square"`
-		DF            float64
-		Gamma         float64
-		Shape         float64
-		Dirichlet     []float64
-		Concentration []float64
-	}
-	Expect struct {
+	Decisions []decision
+	Expect    struct {
 		Refused    bool
 		Link       string
 		Mean       []float64
@@ -36,18 +29,19 @@ type drawCase struct {
 	}
 }
 
-func drawCases(t testing.TB) []drawCase {
-	files, err := filepath.Glob(filepath.Join(folder, "draws", "*.json"))
+// readCases reads every case in one of the conformance folders.
+func readCases[C any](t testing.TB, kind string) []C {
+	files, err := filepath.Glob(filepath.Join(folder, kind, "*.json"))
 	if err != nil || len(files) == 0 {
-		t.Fatal("no draw cases found", err)
+		t.Fatalf("no %s cases found: %v", kind, err)
 	}
-	var out []drawCase
+	var out []C
 	for _, file := range files {
 		text, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var cases []drawCase
+		var cases []C
 		if err := json.Unmarshal(text, &cases); err != nil {
 			t.Fatal(file, err)
 		}
@@ -56,14 +50,18 @@ func drawCases(t testing.TB) []drawCase {
 	return out
 }
 
+func drawCases(t testing.TB) []drawCase { return readCases[drawCase](t, "draws") }
+
 func modelPath(file string) string { return filepath.Join(folder, "models", file) }
 
-// rows is the case's rows, sparse or with every feature.
-func (c drawCase) rows(sparse bool) []Row {
-	out := make([]Row, len(c.Rows))
-	for i, pairs := range c.Rows {
+func (c drawCase) rows(sparse bool) []Row { return makeRows(c.Rows, c.Features, sparse) }
+
+// makeRows is a case's rows, sparse or with every feature.
+func makeRows(cells [][][2]float64, features int, sparse bool) []Row {
+	out := make([]Row, len(cells))
+	for i, pairs := range cells {
 		if out[i].Features = []int{}; !sparse {
-			out[i] = Row{Values: make([]float64, c.Features)}
+			out[i] = Row{Values: make([]float64, features)}
 		}
 		for _, p := range pairs {
 			if sparse {
@@ -102,21 +100,8 @@ func (k *known) chiSquare(df float64) float64 {
 	return k.c.Decisions[0].ChiSquare
 }
 
-func (k *known) gamma(shape float64) float64 {
-	d := k.c.Decisions[k.used]
-	if k.used++; !within(shape, d.Shape, 1) {
-		k.t.Fatalf("asked for a gamma of shape %v, recorded %+v", shape, d)
-	}
-	return d.Gamma
-}
-
-func (k *known) dirichlet(concentration, out []float64) {
-	d := k.c.Decisions[k.used]
-	if k.used++; !near(concentration, d.Concentration) {
-		k.t.Fatalf("asked for a dirichlet of %v, recorded %+v", concentration, d)
-	}
-	copy(out, d.Dirichlet)
-}
+func (k *known) gamma(float64) float64    { panic("asked for a gamma") }
+func (k *known) dirichlet(_, _ []float64) { panic("asked for a dirichlet") }
 
 func within(got, want, scale float64) bool {
 	return math.Abs(got-want) <= 1e-9*max(scale, math.Abs(want))
@@ -149,10 +134,11 @@ func TestDrawCases(t *testing.T) {
 					compareSamples(t, c, p)
 				}
 			}
-			// all the rows, then each pair on its own, which depends on less of L
+			// all the rows, then each one and each pair, which depend on less of L
 			subsets := [][]int{nil}
 			for i := range c.Expect.Mean {
 				subsets[0] = append(subsets[0], i)
+				subsets = append(subsets, []int{i})
 				for j := range i + 1 {
 					subsets = append(subsets, []int{j, i})
 				}
@@ -223,10 +209,10 @@ func compareResponse(t *testing.T, c drawCase, l *gaussianLaw) {
 func compareSamples(t *testing.T, c drawCase, p *Posterior) {
 	const draws = 2
 	out := newTable(p.rows, draws*p.outputs)
-	k := &known{t: t, c: c}
-	p.law.fill(out, draws, k)
-	if k.used != len(c.Decisions) {
-		t.Errorf("used %d of %d decisions", k.used, len(c.Decisions))
+	r := &replay{t, c.Decisions}
+	p.law.fill(out, draws, r)
+	if len(r.left) > 0 {
+		t.Errorf("decisions not used: %+v", r.left)
 	}
 	var want [][]float64
 	if p.outputs == 1 {
@@ -396,6 +382,22 @@ func TestDependentRows(t *testing.T) {
 	}
 }
 
+// TestScratchFitsEveryModel uses one solver for models of different sizes, whose
+// features are all independent.
+func TestScratchFitsEveryModel(t *testing.T) {
+	s := &solver{}
+	for _, n := range []int{10, 200, 64, 130, 1000} {
+		g := &gaussian{mean: make([]float64, n), values: make([]float64, n), first: make([]int, n+1)}
+		for j := range n {
+			g.values[j], g.first[j+1] = 1, j+1
+			g.below, g.start = append(g.below, int32(j)), append(g.start, j)
+		}
+		if s.reach(g, []int32{int32(n - 1), 3}); !slices.Equal(s.reached, []int32{3, int32(n - 1)}) {
+			t.Errorf("%d features: reached %v", n, s.reached)
+		}
+	}
+}
+
 func TestLearnerIsShared(t *testing.T) {
 	c, learner := findCase(t, "draws-normal-fill-many")
 	draw := func(seed uint64, size int) string {
@@ -519,29 +521,17 @@ func ExampleLoadLearner() {
 	if err != nil {
 		panic(err)
 	}
-	// one row per arm, with the features Python would give the learner
-	arms := []Row{
-		{Features: []int{0, 5}, Values: []float64{1, 0.2}},
-		{Features: []int{4, 5}, Values: []float64{1, 0.2}},
-	}
-	posterior, err := learner.Posterior(arms)
+	// the features Python would give the learner, after any pipeline steps
+	row := Row{Features: []int{0, 5}, Values: []float64{1, 0.2}}
+	posterior, err := learner.Posterior([]Row{row})
 	if err != nil {
 		panic(err)
 	}
-	policy, err := NewThompsonSampling(1000)
+	samples, err := posterior.Sample(1000, rand.New(rand.NewPCG(1, 2)))
 	if err != nil {
 		panic(err)
 	}
-	rng := rand.New(rand.NewPCG(1, 2))
-	draw := func(size int) ([][]float64, error) { return posterior.Sample(size, rng) }
-	samples, err := draw(policy.SamplesNeeded())
-	if err != nil {
-		panic(err)
-	}
-	picks, probabilities, err := policy.SelectWithProbabilities(samples, 0, rng, draw)
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("arm %d, picked with probability %.1f\n", picks[0], probabilities[0][picks[0]])
-	// Output: arm 1, picked with probability 0.6
+	slices.Sort(samples[0])
+	fmt.Printf("between %.1f and %.1f with probability 0.9\n", samples[0][50], samples[0][950])
+	// Output: between -0.5 and 0.5 with probability 0.9
 }

@@ -32,8 +32,6 @@ type gaussian struct {
 
 	rest struct{ mean, sd float64 } // every other feature; sd is 0 with none
 	a, b float64                    // of the noise variance; 0 if it is known
-
-	scratch sync.Pool // of *solver
 }
 
 func newGaussian(file *tensorFile, serving json.RawMessage) (*gaussian, error) {
@@ -80,9 +78,6 @@ func newGaussian(file *tensorFile, serving json.RawMessage) (*gaussian, error) {
 		g.rest.mean, g.rest.sd = s.Rest.Mean, 1/math.Sqrt(s.Rest.Precision)
 	} else if g.width != len(g.features) {
 		return nil, errors.New("some features have no distribution")
-	}
-	g.scratch.New = func() any {
-		return &solver{marks: make([]uint64, len(g.mean)/64+1), place: make([]int32, len(g.mean))}
 	}
 	return g, nil
 }
@@ -306,13 +301,12 @@ func invert(link string, scores []float64) {
 	}
 }
 
-// spreads scales each draw for its own noise variance, which makes the draws
-// follow a t distribution. Without a and b it is nil.
-func (l *gaussianLaw) spreads(size int, chance variates) []float64 {
+// spreads fills out with a scale for each draw's own noise variance, which makes
+// the draws follow a t distribution. Without a and b it returns nil.
+func (l *gaussianLaw) spreads(out []float64, chance variates) []float64 {
 	if l.g.a == 0 {
 		return nil
 	}
-	out := make([]float64, size)
 	for i := range out {
 		out[i] = math.Sqrt(2 * l.g.b / chance.chiSquare(2*l.g.a))
 	}
@@ -329,9 +323,9 @@ func scaledNormals(z, spreads []float64, chance variates) {
 
 // fillFromWeights draws the weights of the rows' features.
 func (l *gaussianLaw) fillFromWeights(out [][]float64, size int, chance variates) {
-	spreads := l.spreads(size, chance)
-	s := l.g.scratch.Get().(*solver)
-	defer l.g.scratch.Put(s)
+	spreads := l.spreads(make([]float64, size), chance)
+	s := solvers.Get().(*solver)
+	defer solvers.Put(s)
 	s.reach(l.g, l.known)
 	s.reset(size)
 	for i := range s.reached {
@@ -364,10 +358,14 @@ func (l *gaussianLaw) fillFromWeights(out [][]float64, size int, chance variates
 const batch = 128
 
 func (l *gaussianLaw) fillFromRoot(out [][]float64, size int, chance variates) {
-	z := newTable(len(l.root[0]), min(size, batch))
+	s := solvers.Get().(*solver)
+	defer solvers.Put(s)
+	rows, columns := len(l.root[0]), min(size, batch)
+	s.cells = slices.Grow(s.cells[:0], (rows+1)*columns)[:(rows+1)*columns]
+	z, last := split(s.cells, rows, columns), s.cells[rows*columns:]
 	for start := 0; start < size; start += batch {
 		n := min(batch, size-start)
-		spreads := l.spreads(n, chance)
+		spreads := l.spreads(last[:n], chance)
 		for i := range z {
 			z[i] = z[i][:n]
 			scaledNormals(z[i], spreads, chance)
@@ -389,8 +387,8 @@ func (l *gaussianLaw) fillFromRoot(out [][]float64, size int, chance variates) {
 // reduce makes root, a column per feature if the rows have fewer features than
 // there are rows, and otherwise a square one.
 func (l *gaussianLaw) reduce() {
-	s := l.g.scratch.Get().(*solver)
-	defer l.g.scratch.Put(s)
+	s := solvers.Get().(*solver)
+	defer solvers.Put(s)
 	s.reach(l.g, l.known)
 	rows, known := len(l.mean), len(l.known)
 	if known+l.others <= rows {
@@ -473,23 +471,31 @@ type solver struct {
 	columns int
 }
 
+// solvers is shared by all models, since an agent can have one for each arm.
+var solvers = sync.Pool{New: func() any { return new(solver) }}
+
 // reach finds the rows. It follows the entries of L: the elimination tree would
 // miss rows where an entry cancelled out.
 func (s *solver) reach(g *gaussian, from []int32) {
+	words := len(g.mean)/64 + 1
+	if words > len(s.marks) {
+		s.marks, s.place = make([]uint64, words), make([]int32, words*64)
+	}
+	marks := s.marks[:words]
 	for _, row := range from {
-		s.marks[row/64] |= 1 << (row % 64)
+		marks[row/64] |= 1 << (row % 64)
 	}
 	s.reached = s.reached[:0]
 	last := -2
-	for w := range s.marks {
-		for s.marks[w] != 0 {
-			j := w*64 + bits.TrailingZeros64(s.marks[w])
-			s.marks[w] &= s.marks[w] - 1
+	for w := range marks {
+		for marks[w] != 0 {
+			j := w*64 + bits.TrailingZeros64(marks[w])
+			marks[w] &= marks[w] - 1
 			s.place[j] = int32(len(s.reached))
 			s.reached = append(s.reached, int32(j))
 			if j != last+1 || !g.continues(j) { // or they are marked
 				for _, i := range g.column(j)[1:] {
-					s.marks[i/64] |= 1 << (i % 64)
+					marks[i/64] |= 1 << (i % 64)
 				}
 			}
 			last = j
@@ -529,11 +535,35 @@ func (s *solver) solve(g *gaussian) {
 			scale(rows[n], 1/values[n][0])
 		}
 		i += n
+		if s.columns == 1 {
+			s.subtract(g.column(int(s.reached[i-1]))[1:], values[:n], s.cells[i-n:i])
+			continue
+		}
 		for k, below := range g.column(int(s.reached[i-1]))[1:] {
 			for c := range n {
 				by[c] = -values[c][k+n-c]
 			}
 			addProducts(s.row(int(s.place[below])), by[:n], rows[:n])
+		}
+	}
+}
+
+// subtract is the last part of solve without its calls, for a table of one
+// column. An agent whose arms each have a learner makes one for each.
+func (s *solver) subtract(below []int32, values [][]float64, x []float64) {
+	n, m := len(x), len(below)
+	if n == 4 {
+		p, q, u, v := x[0], x[1], x[2], x[3]
+		a, b, c, d := values[0][4:][:m], values[1][3:][:m], values[2][2:][:m], values[3][1:][:m]
+		for k, row := range below {
+			s.cells[s.place[row]] -= a[k]*p + b[k]*q + c[k]*u + d[k]*v
+		}
+		return
+	}
+	for c, by := range x {
+		column := values[c][n-c:][:m]
+		for k, row := range below {
+			s.cells[s.place[row]] -= column[k] * by
 		}
 	}
 }

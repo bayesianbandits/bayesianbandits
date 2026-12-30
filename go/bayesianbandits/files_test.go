@@ -121,7 +121,7 @@ func TestDamagedFilesAreRefused(t *testing.T) {
 			f := takeApart(t, c.file+".safetensors")
 			c.damage(t, f)
 			text := f.bytes(t)
-			_, err := readLearner(bytes.NewReader(text), int64(len(text)))
+			_, err := read(bytes.NewReader(text), int64(len(text)), newLearner)
 			if err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Errorf("error %v, want one about %q", err, c.says)
 			}
@@ -177,19 +177,19 @@ func TestCutOffFilesAreRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		for n := range text {
-			if _, err := readLearner(bytes.NewReader(text[:n]), int64(n)); err == nil {
+			if _, err := read(bytes.NewReader(text[:n]), int64(n), newLearner); err == nil {
 				t.Fatalf("loaded the first %d of %d bytes", n, len(text))
 			}
 			// the file shrank after its size was read
-			if _, err := readLearner(bytes.NewReader(text[:n]), int64(len(text))); err == nil && n < len(text)/2 {
+			if _, err := read(bytes.NewReader(text[:n]), int64(len(text)), newLearner); err == nil && n < len(text)/2 {
 				t.Fatalf("loaded the first %d of %d bytes, expecting all", n, len(text))
 			}
 		}
 	}
 }
 
-// FuzzReadLearner looks for a file that crashes the reader or the draws.
-func FuzzReadLearner(f *testing.F) {
+// FuzzRead looks for a file that crashes the reader, the draws or a pull.
+func FuzzRead(f *testing.F) {
 	files, err := filepath.Glob(modelPath("*.safetensors"))
 	if err != nil || len(files) == 0 {
 		f.Fatal("no models found", err)
@@ -201,23 +201,44 @@ func FuzzReadLearner(f *testing.F) {
 		}
 		f.Add(text)
 	}
+	policy := &ThompsonSampling{3}
 	f.Fuzz(func(t *testing.T, text []byte) {
-		learner, err := readLearner(bytes.NewReader(text), int64(len(text)))
-		if err != nil {
-			return
-		}
+		r, size := bytes.NewReader(text), int64(len(text))
 		rng := rand.New(rand.NewPCG(1, 1))
 		row := Row{[]int{0, 1, 0}, []float64{1, 2, 1}}
-		for _, rows := range [][]Row{{row}, {row, row, row, row}, {{nil, []float64{1}}}} {
-			p, err := learner.Posterior(rows)
-			if err != nil {
-				continue
-			}
-			for _, size := range []int{1, 5} {
-				if _, err := p.Sample(size, rng); err != nil {
-					t.Fatal(err)
+		if learner, err := read(r, size, newLearner); err == nil {
+			for _, rows := range [][]Row{{row}, {row, row, row, row}, {{nil, []float64{1}}}} {
+				p, err := learner.Posterior(rows)
+				if err != nil {
+					continue
+				}
+				for _, size := range []int{1, 5} {
+					if _, err := p.Sample(size, rng); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
+			return
+		}
+		// a pull can fail, but not crash
+		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
+			return newAgent[any](file, state, serving, policy)
+		}); err == nil {
+			agent.PullWithProbabilities(nil, 2, rng)
+		}
+		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[any], error) {
+			return newContextualAgent[any](file, state, serving, policy)
+		}); err == nil {
+			agent.PullWithProbabilities(row, nil, 2, rng)
+		}
+		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[any], error) {
+			return newLipschitzContextualAgent[any](file, state, serving, policy)
+		}); err == nil {
+			rows := make([]Row, len(agent.tokens))
+			for i := range rows {
+				rows[i] = row
+			}
+			agent.PullWithProbabilities(rows, nil, 2, rng)
 		}
 	})
 }
