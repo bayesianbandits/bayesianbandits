@@ -2,7 +2,7 @@
 Quick Start
 ===========
 
-Install with pip (Python 3.10+)::
+Install with pip (Python 3.11+)::
 
     pip install -U bayesianbandits
 

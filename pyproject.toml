@@ -3,12 +3,12 @@ name = "bayesianbandits"
 version = "1.6.0"
 description = "A Pythonic microframework for Multi-Armed Bandit algorithms."
 authors = [{ name = "Rishi Kulkarni", email = "rishi@kulkarni.science" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 dependencies = [
     "scipy>=1.14.0",
     "numpy>=2.0",
-    "scikit-learn>=1.6.1",
+    "scikit-learn>=1.7.2",
     "attrs>=21.2.0",
     "typing-extensions>=4.8.0",
 ]
@@ -52,7 +52,7 @@ include = [
     "tests",
 ]
 typeCheckingMode = "standard"
-pythonVersion = "3.10"  # oldest supported, not the dev version
+pythonVersion = "3.11"  # oldest supported, not the dev version
 
 [tool.ruff]
 line-length = 88
