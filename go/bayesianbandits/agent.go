@@ -9,28 +9,36 @@ import (
 	"slices"
 )
 
-// A Reward turns one decision's posterior draws into rewards, as the reward
-// functions of Python's arms and agents do. samples[i] has the draws of the arm
-// tokens[i], laid out as Posterior.Sample does: expected rewards, such as the
-// chance of a click. The result holds one number for each arm and draw, and can
-// be samples itself, changed in place. A pull can ask for more draws after the
-// first, and may write them over samples: copy what has to last longer, and
-// return a table that no other call changes. To leave one number of several
-// classes per draw, write them at the start of the row and return that part.
+// A Reward turns posterior draws into rewards, as Python's
+// batch_reward_function does. samples[arm][context][draw] is the expected
+// reward, such as the chance of a click, of tokens[arm] in contexts[context].
+// The result has a number for each of those, and can be samples itself, changed
+// in place. A pull can ask for more draws after the first, and may write them
+// over samples: copy what has to last longer, and return a table that no other
+// call changes.
 //
-// A draw covers every arm, so an arm's reward can depend on the others in the
-// same draw. It must not depend on other draws, whose number varies.
+// A Dirichlet classifier's draw is a probability for each class, that of class c
+// in samples[arm][context][draw*n+c] with n classes. To leave one number for
+// each draw, write them at the start and return that part.
+//
+// A draw covers every arm and context, so a reward can depend on the others in
+// the same draw. It must not depend on other draws, whose number varies.
 //
 // A reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
 // choose it only when no other with finite rewards is left, so ask for no more
 // arms than that. The other policies explore, so they can still choose it.
-type Reward[T comparable] func(tokens []T, samples [][]float64) [][]float64
+type Reward[C any, T comparable] func(samples [][][]float64, tokens []T, contexts []C) [][][]float64
+
+// An ArmFeaturizer makes the features of every arm in every context, as the
+// transform of Python's does: first the rows of tokens[0], one for each
+// context, then those of tokens[1], and so on.
+type ArmFeaturizer[C any, T comparable] func(contexts []C, tokens []T) ([]Row, error)
 
 // An Agent chooses among arms that each have their own learner and no context.
-// An agent never changes, so requests can share one.
+// An agent never changes, so any number of goroutines can share one.
 type Agent[T comparable] struct {
 	arms       *ContextualAgent[T]
-	posteriors []*Posterior
+	posteriors []*posterior
 }
 
 // LoadAgent reads an Agent that Python wrote with save_state(agent, path). The
@@ -45,6 +53,9 @@ func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
 	})
 }
 
+// noContext is what Python gives the learners of an Agent.
+func noContext() []Row { return []Row{{Values: []float64{1}}} }
+
 func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy) (*Agent[T], error) {
 	arms, err := newContextualAgent[T](file, state, serving, policy)
 	if err != nil {
@@ -55,7 +66,7 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 			return nil, fmt.Errorf("arm %v has pipeline steps, so only Python can pull from this agent", arms.tokens[i])
 		}
 	}
-	posteriors, err := arms.at(Row{Values: []float64{1}})
+	posteriors, err := arms.at(noContext())
 	if err != nil {
 		return nil, fmt.Errorf("not an agent without contexts: %w", err)
 	}
@@ -76,8 +87,9 @@ func (a *Agent[T]) Tokens() []T { return a.arms.Tokens() }
 func (a *Agent[T]) Learner(token T) *Learner { return a.arms.Learner(token) }
 
 // WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is, so a request can have its own.
-func (a *Agent[T]) WithReward(reward Reward[T]) *Agent[T] {
+// agent itself stays as it is. The reward function is given one context, a row
+// that holds 1.
+func (a *Agent[T]) WithReward(reward Reward[Row, T]) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithReward(reward)
 	return &next
@@ -92,47 +104,51 @@ func (a *Agent[T]) WithRand(rng *rand.Rand) *Agent[T] {
 	return &next
 }
 
-// Pull chooses an arm.
-func (a *Agent[T]) Pull() (T, error) {
-	return one(a.pull(oneArm, false))
+// Pull chooses an arm. Like the other results of an Agent, it is a list of one.
+func (a *Agent[T]) Pull() ([]T, error) {
+	arms, _, err := single(a.pull(oneArm, false))
+	return arms, err
 }
 
 // PullTopK chooses a slate of k different arms, best first, or of all arms if
 // there are fewer.
-func (a *Agent[T]) PullTopK(k int) ([]T, error) {
-	arms, _, err := a.pull(max(k, 0), false)
-	return arms, err
+func (a *Agent[T]) PullTopK(k int) ([][]T, error) {
+	slates, _, err := a.pull(max(k, 0), false)
+	return slates, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had, in the
-// order of Tokens. ThompsonSampling's is the chance to be picked. The other
-// policies decide from many draws, and theirs is the chance given those.
-func (a *Agent[T]) PullWithProbabilities() (T, []float64, error) {
-	return oneWithProbabilities(a.pull(oneArm, true))
+// PullWithProbabilities also returns the probability that each arm had,
+// probabilities[0][arm], in the order of Tokens. ThompsonSampling's is the
+// chance to be picked. The other policies decide from many draws, and theirs is
+// the chance given those.
+func (a *Agent[T]) PullWithProbabilities() ([]T, [][]float64, error) {
+	return single(a.pull(oneArm, true))
 }
 
 // PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[place][arm], as PullWithProbabilities
-// does.
-func (a *Agent[T]) PullTopKWithProbabilities(k int) ([]T, [][]float64, error) {
+// each place in the slate, probabilities[0][place][arm], as
+// PullWithProbabilities does.
+func (a *Agent[T]) PullTopKWithProbabilities(k int) ([][]T, [][][]float64, error) {
 	return a.pull(max(k, 0), true)
 }
 
-func (a *Agent[T]) pull(k int, probabilities bool) ([]T, [][]float64, error) {
-	return a.arms.choose(a.posteriors, k, from(a.arms.rng), probabilities)
+func (a *Agent[T]) pull(k int, probabilities bool) ([][]T, [][][]float64, error) {
+	return a.arms.choose(noContext(), a.at, k, from(a.arms.rng), probabilities)
 }
 
+func (a *Agent[T]) at(int, int) ([]*posterior, error) { return a.posteriors, nil }
+
 // A ContextualAgent chooses among arms that each have their own learner, all
-// given the same context. Like an Agent, it can be shared.
+// given the same contexts. Like an Agent, it can be shared.
 type ContextualAgent[T comparable] struct {
-	chooser[T]
+	chooser[Row, T]
 	learners []*Learner
 }
 
 // LoadContextualAgent reads a ContextualAgent that Python wrote with
 // save_state(agent, path). See LoadAgent for its tokens and policy. Pipeline
-// steps are not in the file: Pull takes the row they make, which has to be the
-// same for every arm.
+// steps are not in the file: contexts are the rows they make, which have to be
+// the same for every arm.
 func LoadContextualAgent[T comparable](path string, policy Policy) (*ContextualAgent[T], error) {
 	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
 		return newContextualAgent[T](file, state, serving, policy)
@@ -162,7 +178,7 @@ func newContextualAgent[T comparable](file *tensorFile, state, serving json.RawM
 			return nil, fmt.Errorf("arm %s: %w", texts[i], err)
 		}
 	}
-	c, err := newChooser[T](texts, policy)
+	c, err := newChooser[Row, T](texts, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -181,11 +197,11 @@ func (a *ContextualAgent[T]) Learner(token T) *Learner {
 }
 
 // at is each arm's posterior.
-func (a *ContextualAgent[T]) at(context Row) ([]*Posterior, error) {
-	out := make([]*Posterior, len(a.learners))
+func (a *ContextualAgent[T]) at(contexts []Row) ([]*posterior, error) {
+	out := make([]*posterior, len(a.learners))
 	for i, learner := range a.learners {
 		var err error
-		if out[i], err = learner.at([]Row{context}); err != nil {
+		if out[i], err = learner.at(contexts); err != nil {
 			return nil, fmt.Errorf("arm %v: %w", a.tokens[i], err)
 		}
 	}
@@ -193,8 +209,8 @@ func (a *ContextualAgent[T]) at(context Row) ([]*Posterior, error) {
 }
 
 // WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is, so a request can have its own.
-func (a *ContextualAgent[T]) WithReward(reward Reward[T]) *ContextualAgent[T] {
+// agent itself stays as it is.
+func (a *ContextualAgent[T]) WithReward(reward Reward[Row, T]) *ContextualAgent[T] {
 	next := *a
 	next.reward = reward
 	return &next
@@ -209,64 +225,68 @@ func (a *ContextualAgent[T]) WithRand(rng *rand.Rand) *ContextualAgent[T] {
 	return &next
 }
 
-// Pull chooses an arm.
-func (a *ContextualAgent[T]) Pull(context Row) (T, error) {
-	return one(a.pull(context, oneArm, false))
-}
-
-// PullTopK chooses a slate of k different arms, best first, or of all arms if
-// there are fewer.
-func (a *ContextualAgent[T]) PullTopK(context Row, k int) ([]T, error) {
-	arms, _, err := a.pull(context, max(k, 0), false)
+// Pull chooses an arm for each context.
+func (a *ContextualAgent[T]) Pull(contexts []Row) ([]T, error) {
+	arms, _, err := single(a.pull(contexts, oneArm, false))
 	return arms, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had, in the
-// order of Tokens. ThompsonSampling's is the chance to be picked. The other
-// policies decide from many draws, and theirs is the chance given those.
-func (a *ContextualAgent[T]) PullWithProbabilities(context Row) (T, []float64, error) {
-	return oneWithProbabilities(a.pull(context, oneArm, true))
+// PullTopK chooses a slate of k different arms for each context, best first, or
+// of all arms if there are fewer.
+func (a *ContextualAgent[T]) PullTopK(contexts []Row, k int) ([][]T, error) {
+	slates, _, err := a.pull(contexts, max(k, 0), false)
+	return slates, err
+}
+
+// PullWithProbabilities also returns the probability that each arm had,
+// probabilities[context][arm], with arms in the order of Tokens.
+// ThompsonSampling's is the chance to be picked. The other policies decide from
+// many draws, and theirs is the chance given those.
+func (a *ContextualAgent[T]) PullWithProbabilities(contexts []Row) ([]T, [][]float64, error) {
+	return single(a.pull(contexts, oneArm, true))
 }
 
 // PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[place][arm], as PullWithProbabilities
-// does.
-func (a *ContextualAgent[T]) PullTopKWithProbabilities(context Row, k int) ([]T, [][]float64, error) {
-	return a.pull(context, max(k, 0), true)
+// each place in the slate, probabilities[context][place][arm], as
+// PullWithProbabilities does.
+func (a *ContextualAgent[T]) PullTopKWithProbabilities(contexts []Row, k int) ([][]T, [][][]float64, error) {
+	return a.pull(contexts, max(k, 0), true)
 }
 
-func (a *ContextualAgent[T]) pull(context Row, k int, probabilities bool) ([]T, [][]float64, error) {
-	posteriors, err := a.at(context)
-	if err != nil {
-		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
-	}
-	return a.choose(posteriors, k, from(a.rng), probabilities)
+func (a *ContextualAgent[T]) pull(contexts []Row, k int, probabilities bool) ([][]T, [][][]float64, error) {
+	at := func(first, last int) ([]*posterior, error) { return a.at(contexts[first:last]) }
+	return a.choose(contexts, at, k, from(a.rng), probabilities)
 }
 
 // A LipschitzContextualAgent chooses among arms that share one learner, which
-// tells them apart by their features. Like an Agent, it can be shared.
-type LipschitzContextualAgent[T comparable] struct {
-	chooser[T]
-	learner *Learner
+// tells them apart by the features its ArmFeaturizer makes. A context can be of
+// any type C that the featurizer understands. Like an Agent, it can be shared.
+type LipschitzContextualAgent[C any, T comparable] struct {
+	chooser[C, T]
+	learner   *Learner
+	featurize ArmFeaturizer[C, T]
 }
 
 // LoadLipschitzContextualAgent reads a LipschitzContextualAgent that Python
 // wrote with save_state(agent, path). See LoadAgent for its tokens and policy.
-// The arm featurizer and pipeline steps are not in the file: Pull takes the rows
-// they make.
-func LoadLipschitzContextualAgent[T comparable](path string, policy Policy) (*LipschitzContextualAgent[T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[T], error) {
-		return newLipschitzContextualAgent[T](file, state, serving, policy)
+// Its arm featurizer is not in the file, so that is given here too. Nor are
+// pipeline steps, which have to be part of it.
+func LoadLipschitzContextualAgent[C any, T comparable](path string, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
+	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[C, T], error) {
+		return newLipschitzContextualAgent(file, state, serving, policy, featurize)
 	})
 }
 
-func newLipschitzContextualAgent[T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy) (*LipschitzContextualAgent[T], error) {
+func newLipschitzContextualAgent[C any, T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
 	s, block, err := readAgent(state, serving)
 	if err != nil {
 		return nil, err
 	}
 	if s.Learner == nil {
 		return nil, errors.New("each arm has its own learner, so this is an Agent or a ContextualAgent")
+	}
+	if featurize == nil {
+		return nil, errors.New("no arm featurizer given")
 	}
 	var texts []json.RawMessage
 	if err := json.Unmarshal(s.Arms, &texts); err != nil {
@@ -276,31 +296,22 @@ func newLipschitzContextualAgent[T comparable](file *tensorFile, state, serving 
 	if err != nil {
 		return nil, err
 	}
-	c, err := newChooser[T](texts, policy)
+	c, err := newChooser[C, T](texts, policy)
 	if err != nil {
 		return nil, err
 	}
-	return &LipschitzContextualAgent[T]{c, learner}, nil
+	return &LipschitzContextualAgent[C, T]{c, learner, featurize}, nil
 }
 
-// Tokens is the arms' action tokens, in the order of Pull's rows and of its
-// probabilities.
-func (a *LipschitzContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }
+// Tokens is the arms' action tokens, in the order of a pull's probabilities.
+func (a *LipschitzContextualAgent[C, T]) Tokens() []T { return slices.Clone(a.tokens) }
 
 // Learner is the learner the arms share.
-func (a *LipschitzContextualAgent[T]) Learner() *Learner { return a.learner }
-
-func (a *LipschitzContextualAgent[T]) at(rows []Row) ([]*Posterior, error) {
-	if len(rows) != len(a.tokens) {
-		return nil, fmt.Errorf("bayesianbandits: %d rows for %d arms", len(rows), len(a.tokens))
-	}
-	p, err := a.learner.Posterior(rows)
-	return []*Posterior{p}, err
-}
+func (a *LipschitzContextualAgent[C, T]) Learner() *Learner { return a.learner }
 
 // WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is, so a request can have its own.
-func (a *LipschitzContextualAgent[T]) WithReward(reward Reward[T]) *LipschitzContextualAgent[T] {
+// agent itself stays as it is.
+func (a *LipschitzContextualAgent[C, T]) WithReward(reward Reward[C, T]) *LipschitzContextualAgent[C, T] {
 	next := *a
 	next.reward = reward
 	return &next
@@ -309,44 +320,69 @@ func (a *LipschitzContextualAgent[T]) WithReward(reward Reward[T]) *LipschitzCon
 // WithRand is this agent with its own source of random numbers, so that a test
 // can repeat its pulls. It and the agents made from it are for one goroutine at
 // a time together, unlike others. For nil the numbers are Go's own again.
-func (a *LipschitzContextualAgent[T]) WithRand(rng *rand.Rand) *LipschitzContextualAgent[T] {
+func (a *LipschitzContextualAgent[C, T]) WithRand(rng *rand.Rand) *LipschitzContextualAgent[C, T] {
 	next := *a
 	next.rng = rng
 	return &next
 }
 
-// Pull chooses an arm. rows has one for each arm, in the order of Tokens.
-func (a *LipschitzContextualAgent[T]) Pull(rows []Row) (T, error) {
-	return one(a.pull(rows, oneArm, false))
-}
-
-// PullTopK chooses a slate of k different arms, best first, or of all arms if
-// there are fewer.
-func (a *LipschitzContextualAgent[T]) PullTopK(rows []Row, k int) ([]T, error) {
-	arms, _, err := a.pull(rows, max(k, 0), false)
+// Pull chooses an arm for each context.
+func (a *LipschitzContextualAgent[C, T]) Pull(contexts []C) ([]T, error) {
+	arms, _, err := single(a.pull(contexts, oneArm, false))
 	return arms, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had, in the
-// order of Tokens. ThompsonSampling's is the chance to be picked. The other
-// policies decide from many draws, and theirs is the chance given those.
-func (a *LipschitzContextualAgent[T]) PullWithProbabilities(rows []Row) (T, []float64, error) {
-	return oneWithProbabilities(a.pull(rows, oneArm, true))
+// PullTopK chooses a slate of k different arms for each context, best first, or
+// of all arms if there are fewer.
+func (a *LipschitzContextualAgent[C, T]) PullTopK(contexts []C, k int) ([][]T, error) {
+	slates, _, err := a.pull(contexts, max(k, 0), false)
+	return slates, err
+}
+
+// PullWithProbabilities also returns the probability that each arm had,
+// probabilities[context][arm], with arms in the order of Tokens.
+// ThompsonSampling's is the chance to be picked. The other policies decide from
+// many draws, and theirs is the chance given those.
+func (a *LipschitzContextualAgent[C, T]) PullWithProbabilities(contexts []C) ([]T, [][]float64, error) {
+	return single(a.pull(contexts, oneArm, true))
 }
 
 // PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[place][arm], as PullWithProbabilities
-// does.
-func (a *LipschitzContextualAgent[T]) PullTopKWithProbabilities(rows []Row, k int) ([]T, [][]float64, error) {
-	return a.pull(rows, max(k, 0), true)
+// each place in the slate, probabilities[context][place][arm], as
+// PullWithProbabilities does.
+func (a *LipschitzContextualAgent[C, T]) PullTopKWithProbabilities(contexts []C, k int) ([][]T, [][][]float64, error) {
+	return a.pull(contexts, max(k, 0), true)
 }
 
-func (a *LipschitzContextualAgent[T]) pull(rows []Row, k int, probabilities bool) ([]T, [][]float64, error) {
-	posteriors, err := a.at(rows)
+func (a *LipschitzContextualAgent[C, T]) pull(contexts []C, k int, probabilities bool) ([][]T, [][][]float64, error) {
+	at, err := a.at(contexts)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("bayesianbandits: arm featurizer: %w", err)
 	}
-	return a.choose(posteriors, k, from(a.rng), probabilities)
+	return a.choose(contexts, at, k, from(a.rng), probabilities)
+}
+
+// at makes the features, once for all contexts since one's can depend on the
+// others.
+func (a *LipschitzContextualAgent[C, T]) at(contexts []C) (scorer, error) {
+	rows, err := a.featurize(contexts, a.Tokens())
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != len(a.tokens)*len(contexts) {
+		return nil, fmt.Errorf("%d rows for %d arms and %d contexts", len(rows), len(a.tokens), len(contexts))
+	}
+	return func(first, last int) ([]*posterior, error) {
+		some := rows
+		if last-first < len(contexts) {
+			some = make([]Row, 0, len(a.tokens)*(last-first))
+			for arm := range a.tokens {
+				some = append(some, rows[arm*len(contexts):][first:last]...)
+			}
+		}
+		p, err := a.learner.at(some)
+		return []*posterior{p}, err
+	}, nil
 }
 
 // An agentPart is an agent's state or its serving data. Arms that share a
@@ -370,31 +406,33 @@ func readAgent(state, serving json.RawMessage) (s, block agentPart, err error) {
 }
 
 // A chooser is what the three agents have in common.
-type chooser[T comparable] struct {
+type chooser[C any, T comparable] struct {
 	tokens []T
 	policy Policy
-	reward Reward[T]
+	reward Reward[C, T]
 	rng    *rand.Rand
 }
 
 // oneArm is the k of a pull that is not for a slate.
 const oneArm = -1
 
-func one[T any](arms []T, _ [][]float64, err error) (T, error) {
-	arm, _, err := oneWithProbabilities(arms, [][]float64{nil}, err)
-	return arm, err
-}
-
-func oneWithProbabilities[T any](arms []T, probabilities [][]float64, err error) (T, []float64, error) {
+// single takes slates of one arm apart.
+func single[T any](slates [][]T, chances [][][]float64, err error) ([]T, [][]float64, error) {
 	if err != nil {
-		var none T
-		return none, nil, err
+		return nil, nil, err
 	}
-	return arms[0], probabilities[0], nil
+	arms, table := make([]T, len(slates)), make([][]float64, len(chances))
+	for i, slate := range slates {
+		arms[i] = slate[0]
+	}
+	for i, slots := range chances {
+		table[i] = slots[0]
+	}
+	return arms, table, nil
 }
 
-func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T], error) {
-	c := chooser[T]{tokens: make([]T, len(texts)), policy: policy}
+func newChooser[C any, T comparable](texts []json.RawMessage, policy Policy) (chooser[C, T], error) {
+	c := chooser[C, T]{tokens: make([]T, len(texts)), policy: policy}
 	if reflect.TypeFor[T]().Kind() == reflect.Pointer {
 		return c, fmt.Errorf("arm tokens cannot be a %v, since no two pointers are equal", reflect.TypeFor[T]())
 	}
@@ -418,74 +456,160 @@ func newChooser[T comparable](texts []json.RawMessage, policy Policy) (chooser[T
 	return c, nil
 }
 
-// choose draws from the arms' posteriors, each of which covers the next arms or
-// all of them, and lets the policy choose.
-func (c *chooser[T]) choose(posteriors []*Posterior, k int, chance variates, probabilities bool) ([]T, [][]float64, error) {
+// A scorer works out the posteriors of the contexts from first to last. In the
+// order of arms, and for each its contexts, one posterior covers the next rows
+// or all of them.
+type scorer func(first, last int) ([]*posterior, error)
+
+// choose draws from the arms' posteriors and lets the policy choose.
+func (c *chooser[C, T]) choose(contexts []C, at scorer, k int, chance variates, probabilities bool) ([][]T, [][][]float64, error) {
 	if k == 0 {
 		return nil, nil, errors.New("bayesianbandits: k must be at least 1")
 	}
-	topK := max(k, 0) // a policy is told 0 for one arm
-	numbers := 0      // in one draw
-	for _, p := range posteriors {
-		numbers += p.rows * p.outputs
+	if len(contexts) == 0 {
+		return nil, nil, errors.New("bayesianbandits: no contexts to pull for")
 	}
-	var cells []float64
-	draw := func(size int) ([][]float64, error) {
-		if size < 1 {
-			return nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
+	size := c.policy.SamplesNeeded()
+	if size < 1 {
+		return nil, nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
+	}
+	p := &pull[C, T]{chooser: c, topK: max(k, 0), probabilities: probabilities, chance: chance, rng: from(c.rng).Rand}
+	// Only a reward function can compare contexts. Without one they take turns in
+	// groups, so that many draws are in memory for few of them at a time. A
+	// single draw is still one for all, as in Python. ThompsonSampling, which
+	// needs that one, can split its later draws, but not well below 32.
+	group := len(contexts)
+	if c.reward == nil && (size > 1 || probabilities) {
+		group = min(group, max(1, drawCells/len(c.tokens)/max(size, 32)))
+	}
+	var samples [][][]float64
+	if size == 1 || group == len(contexts) {
+		posteriors, err := at(0, len(contexts))
+		if err != nil {
+			return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
 		}
-		cells = slices.Grow(cells[:0], size*numbers)[:size*numbers]
-		samples, left := make([][]float64, 0, len(c.tokens)), cells
-		for _, p := range posteriors {
-			rows := split(left, p.rows, size*p.outputs)
-			p.law.fill(rows, size, chance)
-			samples, left = append(samples, rows...), left[p.rows*size*p.outputs:]
+		if samples, err = p.draw(posteriors, contexts, size, &p.first); err != nil {
+			return nil, nil, err
 		}
-		if c.reward != nil {
-			samples = c.reward(slices.Clone(c.tokens), samples) // or it could change the agent's
+		if group == len(contexts) {
+			return p.decide(posteriors, contexts, samples)
 		}
-		if len(samples) != len(c.tokens) {
-			return nil, fmt.Errorf("bayesianbandits: rewards for %d arms, not %d", len(samples), len(c.tokens))
+	}
+	slates, table := make([][]T, 0, len(contexts)), make([][][]float64, 0, len(contexts))
+	for first := 0; first < len(contexts); first += group {
+		last := min(first+group, len(contexts))
+		posteriors, err := at(first, last)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bayesianbandits: from context %d: %w", first, err)
 		}
-		for i, row := range samples {
-			if len(row) != size && c.reward == nil {
-				return nil, fmt.Errorf("bayesianbandits: arm %v has several classes, so its agent needs WithReward", c.tokens[i])
+		own := make([][][]float64, len(samples))
+		for arm, rows := range samples {
+			own[arm] = rows[first:last]
+		}
+		if size > 1 {
+			if own, err = p.draw(posteriors, contexts[first:last], size, &p.first); err != nil {
+				return nil, nil, err
+			}
+		}
+		some, chances, err := p.decide(posteriors, contexts[first:last], own)
+		if err != nil {
+			return nil, nil, err
+		}
+		slates, table = append(slates, some...), append(table, chances...)
+	}
+	return slates, table, nil
+}
+
+// A pull is one call of choose.
+type pull[C any, T comparable] struct {
+	*chooser[C, T]
+	topK          int // or 0 for one arm, as a policy is told
+	probabilities bool
+	chance        variates
+	rng           *rand.Rand
+	first, more   []float64 // draws, in memory that later ones take over
+}
+
+// draw makes size rewards of every arm in some contexts, in cells.
+func (p *pull[C, T]) draw(posteriors []*posterior, contexts []C, size int, cells *[]float64) ([][][]float64, error) {
+	numbers := 0 // in one draw
+	for _, q := range posteriors {
+		numbers += q.rows * q.outputs
+	}
+	*cells = slices.Grow((*cells)[:0], size*numbers)[:size*numbers]
+	rows, left := make([][]float64, 0, len(p.tokens)*len(contexts)), *cells
+	for _, q := range posteriors {
+		next := split(left, q.rows, size*q.outputs)
+		q.law.fill(next, size, p.chance)
+		rows, left = append(rows, next...), left[q.rows*size*q.outputs:]
+	}
+	samples := make([][][]float64, len(p.tokens))
+	for arm := range samples {
+		samples[arm], rows = rows[:len(contexts)], rows[len(contexts):]
+	}
+	if p.reward != nil {
+		samples = p.reward(samples, slices.Clone(p.tokens), contexts) // or it could change the agent's
+	}
+	if len(samples) != len(p.tokens) {
+		return nil, fmt.Errorf("bayesianbandits: rewards for %d arms, not %d", len(samples), len(p.tokens))
+	}
+	for i, rows := range samples {
+		if len(rows) != len(contexts) {
+			return nil, fmt.Errorf("bayesianbandits: arm %v has rewards in %d contexts, not %d", p.tokens[i], len(rows), len(contexts))
+		}
+		for _, row := range rows {
+			if len(row) != size && p.reward == nil {
+				return nil, fmt.Errorf("bayesianbandits: arm %v has several classes, so its agent needs WithReward", p.tokens[i])
 			}
 			if len(row) != size {
-				return nil, fmt.Errorf("bayesianbandits: arm %v has %d rewards for %d draws", c.tokens[i], len(row), size)
+				return nil, fmt.Errorf("bayesianbandits: arm %v has %d rewards for %d draws", p.tokens[i], len(row), size)
 			}
 		}
-		return samples, nil
 	}
-	samples, err := draw(c.policy.SamplesNeeded())
-	if err != nil {
-		return nil, nil, err
-	}
-	cells = nil // the policy has these, and more draws share the next
-	rng := from(c.rng).Rand
-	var picks []int
-	var chances [][]float64
-	if probabilities {
-		picks, chances, err = c.policy.SelectWithProbabilities(samples, topK, rng, draw)
+	return samples, nil
+}
+
+// decide lets the policy choose in some contexts, and checks what it says.
+func (p *pull[C, T]) decide(posteriors []*posterior, contexts []C, samples [][][]float64) ([][]T, [][][]float64, error) {
+	var picks [][]int
+	var chances [][][]float64
+	var err error
+	if p.probabilities {
+		picks, chances, err = p.policy.SelectWithProbabilities(samples, p.rng, func(size int) ([][][]float64, error) {
+			if size < 1 {
+				return nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
+			}
+			return p.draw(posteriors, contexts, size, &p.more)
+		}, p.topK)
 	} else {
-		picks, err = c.policy.Select(samples, topK, rng)
+		picks, err = p.policy.Select(samples, p.rng, p.topK)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	slots := min(max(topK, 1), len(c.tokens))
-	if len(picks) != slots || probabilities && len(chances) != slots {
-		return nil, nil, fmt.Errorf("bayesianbandits: the policy chose %d arms, with probabilities for %d, not %d", len(picks), len(chances), slots)
+	if len(picks) != len(contexts) || p.probabilities && len(chances) != len(contexts) {
+		return nil, nil, fmt.Errorf("bayesianbandits: the policy chose in %d contexts, with probabilities in %d, not %d", len(picks), len(chances), len(contexts))
 	}
-	tokens := make([]T, slots)
-	for slot, arm := range picks {
-		if arm < 0 || arm >= len(c.tokens) {
-			return nil, nil, fmt.Errorf("bayesianbandits: the policy chose arm %d of %d", arm, len(c.tokens))
+	slots := min(max(p.topK, 1), len(p.tokens))
+	slates := make([][]T, len(contexts))
+	for i, slate := range picks {
+		places := slots
+		if p.probabilities {
+			places = len(chances[i])
 		}
-		if probabilities && len(chances[slot]) != len(c.tokens) {
-			return nil, nil, fmt.Errorf("bayesianbandits: the policy gave %d probabilities for %d arms", len(chances[slot]), len(c.tokens))
+		if len(slate) != slots || places != slots {
+			return nil, nil, fmt.Errorf("bayesianbandits: the policy chose %d arms, with probabilities for %d, not %d", len(slate), places, slots)
 		}
-		tokens[slot] = c.tokens[arm]
+		slates[i] = make([]T, slots)
+		for slot, arm := range slate {
+			if arm < 0 || arm >= len(p.tokens) {
+				return nil, nil, fmt.Errorf("bayesianbandits: the policy chose arm %d of %d", arm, len(p.tokens))
+			}
+			if p.probabilities && len(chances[i][slot]) != len(p.tokens) {
+				return nil, nil, fmt.Errorf("bayesianbandits: the policy gave %d probabilities for %d arms", len(chances[i][slot]), len(p.tokens))
+			}
+			slates[i][slot] = p.tokens[arm]
+		}
 	}
-	return tokens, chances, nil
+	return slates, chances, nil
 }

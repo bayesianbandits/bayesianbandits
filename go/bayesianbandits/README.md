@@ -14,31 +14,57 @@ from bayesianbandits import save_state
 save_state(agent, "agent.safetensors")
 ```
 
-In Go, load it once and pull for each request:
+The file has the models and the arms' tokens. The policy, the arm featurizer and the reward function stay in your code, so give Go its own. After that the calls are the same:
+
+```python
+agent = LipschitzContextualAgent(arms, ThompsonSampling(), features, learner)
+
+articles = agent.pull(readers)
+articles, probabilities = agent.pull_with_probabilities(readers)
+slates = agent.pull(readers, top_k=3)
+```
 
 ```go
-agent, err := bayesianbandits.LoadLipschitzContextualAgent[string]("agent.safetensors", policy)
-article, err := agent.Pull(rows)
+policy, err := bayesianbandits.NewThompsonSampling(10_000)
+agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, features)
+
+articles, err := agent.Pull(readers)
+articles, probabilities, err := agent.PullWithProbabilities(readers)
+slates, err := agent.PullTopK(readers, 3)
 ```
+
+As in Python, a pull takes a list of contexts and returns a list with an answer for each. The contexts of one pull share a draw of the model, so two that are the same get the same arm. Agents never change, so any number of goroutines can share one.
 
 | Python | Go |
 | --- | --- |
 | `Agent(arms, policy)` | `LoadAgent[T](path, policy)` |
 | `ContextualAgent(arms, policy)` | `LoadContextualAgent[T](path, policy)` |
-| `LipschitzContextualAgent(arms, policy, featurizer, learner)` | `LoadLipschitzContextualAgent[T](path, policy)` |
+| `LipschitzContextualAgent(arms, policy, featurizer, learner)` | `LoadLipschitzContextualAgent(path, policy, featurizer)` |
 | `ThompsonSampling()` | `NewThompsonSampling(10_000)`, and so on for the other policies |
-| `agent.pull(X)` | `agent.Pull()`, `agent.Pull(row)`, or `agent.Pull(rows)` with a row for each arm, in the order of the agents above |
-| `agent.pull(X, top_k=3)` | `agent.PullTopK(rows, 3)` |
-| `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(rows)` |
-| `agent.pull_with_probabilities(X, top_k=3)` | `agent.PullTopKWithProbabilities(rows, 3)` |
-| `Arm(token, reward_function)` | `agent.WithReward(reward)` |
+| `agent.pull(X)` | `agent.Pull(contexts)`, or `agent.Pull()` for an `Agent` |
+| `agent.pull(X, top_k=3)` | `agent.PullTopK(contexts, 3)` |
+| `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(contexts)` |
+| `agent.pull_with_probabilities(X, top_k=3)` | `agent.PullTopKWithProbabilities(contexts, 3)` |
+| `batch_reward_function`, `Arm(token, reward_function)` | `agent.WithReward(reward)` |
 | `random_seed` | `agent.WithRand(rng)`, for tests |
+| `learner.sample(X, size)` | `LoadLearner(path)`, then `learner.Sample(rows, size)` |
 
-`T` is the type of the arms' tokens. A pull is for one context. The file has the models and the tokens. The policy, the reward function and the code that makes features are up to your program.
+`T` is the type of the arms' tokens. A `ContextualAgent` takes a `Row` of features for each context. A `LipschitzContextualAgent` takes any type of yours, which its featurizer turns into rows, like the `transform` of Python's:
+
+```go
+// first a row for every reader with the first article, then with the next
+func features(readers []reader, articles []string) ([]bayesianbandits.Row, error)
+```
+
+A reward function gets the draws by arm, context and draw, as `batch_reward_function` does, and returns what each is worth:
+
+```go
+func worth(clicks [][][]float64, articles []string, readers []reader) [][][]float64
+```
 
 ## A server
 
-This one picks articles for a reader. The model gives the chance of a click, and the best articles are the ones worth the most money. Its features are three columns for each article, in the order of `columns`: a constant, the reader's age, and whether they are on a phone.
+This one picks articles for a reader. The model gives the chance of a click, and the best articles are the ones worth the most money. Python's features have three columns for each article: a constant, the reader's age, and whether they are on a phone.
 
 ```go
 package main
@@ -57,16 +83,23 @@ import (
 	"github.com/bayesianbandits/bayesianbandits/go/bayesianbandits"
 )
 
-// columns is the order of the articles in Python's features.
-var columns = []string{"elections", "football", "recipes", "travel"}
+// known has each article's first column in Python's features, and its worth.
+var known = map[string]struct {
+	column  int
+	dollars float64
+}{
+	"elections": {0, 0.8},
+	"football":  {3, 1},
+	"recipes":   {6, 2.5},
+	"travel":    {9, 4},
+}
 
-var dollars = map[string]float64{"elections": 0.8, "football": 1, "recipes": 2.5, "travel": 4}
-
-type request struct {
+// A reader is one context, and also what a request holds.
+type reader struct {
 	Age     float64  `json:"age"`
 	Phone   bool     `json:"phone"`
-	Count   int      `json:"count"`
 	Exclude []string `json:"exclude"`
+	Count   int      `json:"count"`
 }
 
 type answer struct {
@@ -75,20 +108,42 @@ type answer struct {
 	Probabilities []float64 `json:"probabilities"`
 }
 
-// features is the row Python makes for a reader and an article.
-func features(q request, article string) bayesianbandits.Row {
-	first := 3 * slices.Index(columns, article)
-	phone := 0.0
-	if q.Phone {
-		phone = 1
+func features(readers []reader, articles []string) ([]bayesianbandits.Row, error) {
+	var rows []bayesianbandits.Row
+	for _, name := range articles {
+		article, ok := known[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown article %q", name)
+		}
+		for _, r := range readers {
+			values := make([]float64, 3*len(known))
+			values[article.column] = 1
+			values[article.column+1] = r.Age / 100
+			if r.Phone {
+				values[article.column+2] = 1
+			}
+			rows = append(rows, bayesianbandits.Row{Values: values})
+		}
 	}
-	return bayesianbandits.Row{
-		Features: []int{first, first + 1, first + 2},
-		Values:   []float64{1, q.Age / 100, phone},
-	}
+	return rows, nil
 }
 
-type agent = bayesianbandits.LipschitzContextualAgent[string]
+func worth(clicks [][][]float64, articles []string, readers []reader) [][][]float64 {
+	for i, article := range articles {
+		for j, r := range readers {
+			excluded := slices.Contains(r.Exclude, article)
+			for draw := range clicks[i][j] {
+				clicks[i][j][draw] *= known[article].dollars
+				if excluded {
+					clicks[i][j][draw] = math.Inf(-1)
+				}
+			}
+		}
+	}
+	return clicks
+}
+
+type agent = bayesianbandits.LipschitzContextualAgent[reader, string]
 
 // current is the agent in use. Requests share it.
 var current atomic.Pointer[agent]
@@ -98,18 +153,13 @@ func load(path string) error {
 	if err != nil {
 		return err
 	}
-	next, err := bayesianbandits.LoadLipschitzContextualAgent[string](path, policy)
+	next, err := bayesianbandits.LoadLipschitzContextualAgent(path, policy, features)
 	if err != nil {
 		return err
 	}
-	for _, article := range next.Tokens() {
-		if dollars[article] == 0 || !slices.Contains(columns, article) {
-			return fmt.Errorf("%s has an article this server does not know: %q", path, article)
-		}
-	}
-	// a row with every feature is refused by a model that has more or fewer
-	all := bayesianbandits.Row{Values: make([]float64, 3*len(columns))}
-	if _, err := next.Learner().Posterior([]bayesianbandits.Row{all}); err != nil {
+	next = next.WithReward(worth)
+	// a pull fails if the file has other articles or features
+	if _, err := next.Pull([]reader{{}}); err != nil {
 		return err
 	}
 	current.Store(next)
@@ -118,38 +168,23 @@ func load(path string) error {
 
 var errRequest = errors.New("bad request")
 
-func choose(a *agent, q request) (answer, error) {
-	articles := a.Tokens()
-	rows := make([]bayesianbandits.Row, len(articles)) // in the order of Tokens
-	left := 0
-	for i, article := range articles {
-		rows[i] = features(q, article)
-		if !slices.Contains(q.Exclude, article) {
+func choose(a *agent, r reader) (answer, error) {
+	articles, left := a.Tokens(), 0
+	for _, article := range articles {
+		if !slices.Contains(r.Exclude, article) {
 			left++
 		}
 	}
-	if q.Count < 1 || q.Count > left {
-		return answer{}, fmt.Errorf("%w: count is %d, and there are %d articles", errRequest, q.Count, left)
+	if r.Count < 1 || r.Count > left {
+		return answer{}, fmt.Errorf("%w: count is %d, and there are %d articles", errRequest, r.Count, left)
 	}
-	worth := func(articles []string, clicks [][]float64) [][]float64 {
-		for i, article := range articles {
-			excluded := slices.Contains(q.Exclude, article)
-			for draw := range clicks[i] {
-				clicks[i][draw] *= dollars[article]
-				if excluded {
-					clicks[i][draw] = math.Inf(-1)
-				}
-			}
-		}
-		return clicks
-	}
-	picks, chances, err := a.WithReward(worth).PullTopKWithProbabilities(rows, q.Count)
+	slates, chances, err := a.PullTopKWithProbabilities([]reader{r}, r.Count)
 	if err != nil {
 		return answer{}, err
 	}
-	out := answer{Articles: picks}
-	for place, article := range picks {
-		out.Probabilities = append(out.Probabilities, chances[place][slices.Index(articles, article)])
+	out := answer{Articles: slates[0]}
+	for place, article := range slates[0] {
+		out.Probabilities = append(out.Probabilities, chances[0][place][slices.Index(articles, article)])
 	}
 	return out, nil
 }
@@ -162,14 +197,14 @@ func status(err error) int {
 	return http.StatusInternalServerError
 }
 
-func pick(w http.ResponseWriter, r *http.Request) {
-	var q request
-	body := http.MaxBytesReader(w, r.Body, 1<<16)
-	if err := json.NewDecoder(body).Decode(&q); err != nil {
+func pick(w http.ResponseWriter, req *http.Request) {
+	var r reader
+	body := http.MaxBytesReader(w, req.Body, 1<<16)
+	if err := json.NewDecoder(body).Decode(&r); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	a, err := choose(current.Load(), q)
+	a, err := choose(current.Load(), r)
 	if err != nil {
 		http.Error(w, err.Error(), status(err))
 		return
@@ -201,13 +236,13 @@ In Gin only the handler differs:
 ```go
 router := gin.Default()
 router.POST("/pick", func(c *gin.Context) {
-	var q request
+	var r reader
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
-	if err := c.ShouldBindJSON(&q); err != nil {
+	if err := c.ShouldBindJSON(&r); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	a, err := choose(current.Load(), q)
+	a, err := choose(current.Load(), r)
 	if err != nil {
 		c.JSON(status(err), gin.H{"error": err.Error()})
 		return
@@ -218,11 +253,11 @@ router.POST("/pick", func(c *gin.Context) {
 
 ## What can go wrong without an error
 
-- **Features that differ from Python's.** Column order, scaling, encoding and hashing all have to match. Save a few rows and their arms' tokens in Python, and compare them with your program's in a test.
+- **Features that differ from Python's.** Column order, scaling, encoding and hashing all have to match. Save a few contexts and the rows Python makes of them, and compare them with your program's in a test.
+- **Rows in another order.** An arm featurizer returns every context's row for the first arm, then for the next, and not the other way round.
 - **A reward function left behind.** Those of Python's arms and agents are not in the file, so without `WithReward` the arms are compared by the draws themselves.
-- **More features in the model than in your rows.** A `Row` that names its features leaves the others at zero. `load` above checks the number with a row that has them all.
+- **More features in the model than in your rows.** A `Row` that lists its `Features` leaves the others at zero, so a model with more goes unnoticed. One with only `Values`, as above, has to have them all.
 - **Rare arms weighted by the logged probability.** `NewThompsonSampling(n)` reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
-- **Rows in another order than `Tokens()`.** That order comes from the file, so it can change with the next one.
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
 - **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. Policies that explore can also choose it.
 - **`current.Load()` twice in one request.** The second can be another agent, with its arms in another order.

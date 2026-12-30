@@ -27,10 +27,21 @@ func NewUpperConfidenceBound(alpha float64, samples int) (*UpperConfidenceBound,
 
 func (p *UpperConfidenceBound) SamplesNeeded() int { return p.samples }
 
-func (p *UpperConfidenceBound) Select(samples [][]float64, topK int, _ *rand.Rand) ([]int, error) {
+func (p *UpperConfidenceBound) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+	picks, _, err := decideEach(p, samples, topK, from(rng), false)
+	return picks, err
+}
+
+// SelectWithProbabilities gives each pick probability 1: given the draws, the
+// choice is certain.
+func (p *UpperConfidenceBound) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	return decideEach(p, samples, topK, from(rng), true)
+}
+
+func (p *UpperConfidenceBound) decide(samples [][]float64, topK int, _ decisions, probabilities bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	best := newRanking(slots)
 	// Keep the default 1,000 draws on the stack.
@@ -48,7 +59,12 @@ func (p *UpperConfidenceBound) Select(samples [][]float64, topK int, _ *rand.Ran
 		copy(scratch, row)
 		best.offer(arm, quantile(scratch, p.alpha))
 	}
-	return best.arms, nil
+	if !probabilities {
+		return best.arms, nil, nil
+	}
+	table := newTable(slots, len(samples))
+	addPicks(table, best.arms, 1)
+	return best.arms, table, nil
 }
 
 // canExceed is false when too few draws are above the bar for the quantile to
@@ -77,18 +93,6 @@ func atMost(x, bar float64) int {
 		return 1
 	}
 	return 0
-}
-
-// SelectWithProbabilities gives each pick probability 1: given the draws, the
-// choice is certain.
-func (p *UpperConfidenceBound) SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, _ DrawFunc) ([]int, [][]float64, error) {
-	picks, err := p.Select(samples, topK, rng)
-	if err != nil {
-		return nil, nil, err
-	}
-	probabilities := newTable(len(picks), len(samples))
-	addPicks(probabilities, picks, 1)
-	return picks, probabilities, nil
 }
 
 // quantile is numpy's linear quantile, with NaN as the largest value. It

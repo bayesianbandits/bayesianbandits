@@ -23,16 +23,16 @@ func NewInformationDirectedSampling(samples int) (*InformationDirectedSampling, 
 
 func (p *InformationDirectedSampling) SamplesNeeded() int { return p.samples }
 
-func (p *InformationDirectedSampling) Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error) {
-	picks, _, err := p.decide(samples, topK, from(rng), false)
+func (p *InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
 // SelectWithProbabilities sums each slot's probabilities over every way the
 // slots before it could have been filled. A draw that overflowed is replaced by
 // a random other one first, and they are given that replacement.
-func (p *InformationDirectedSampling) SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, _ DrawFunc) ([]int, [][]float64, error) {
-	return p.decide(samples, topK, from(rng), true)
+func (p *InformationDirectedSampling) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	return decideEach(p, samples, topK, from(rng), true)
 }
 
 // A path is a set of arms still unplayed, and the chance of reaching it.

@@ -1,32 +1,27 @@
-// Package bayesianbandits chooses arms the way the Python library
-// bayesianbandits does, for services that serve models Python trained.
+// Package bayesianbandits pulls from agents that the Python library
+// bayesianbandits trained. The calls are Python's.
 //
-// Python writes its agent with save_state(agent, "agent.safetensors"). A service
-// loads it once:
+// Python writes its agent with save_state(agent, "agent.safetensors"). The file
+// has the learners and the arms' tokens, and a program gives the rest:
 //
 //	policy, err := bayesianbandits.NewThompsonSampling(10_000)
 //	...
-//	agent, err := bayesianbandits.LoadLipschitzContextualAgent[string]("agent.safetensors", policy)
-//
-// and pulls for each request, with a row of features for each arm:
-//
-//	arms := agent.Tokens()
-//	rows := make([]bayesianbandits.Row, len(arms))
-//	for i, arm := range arms {
-//		rows[i] = features(user, arm) // as Python makes them
-//	}
-//	arm, probabilities, err := agent.PullWithProbabilities(rows)
+//	agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, featurize)
 //	...
-//	chance := probabilities[slices.Index(arms, arm)] // to log
+//	articles, err := agent.Pull(readers) // one for each reader
+//	articles, probabilities, err := agent.PullWithProbabilities(readers)
+//	slates, err := agent.PullTopK(readers, 3)
 //
-// LoadAgent and LoadContextualAgent are for Python's other two agents. PullTopK
-// chooses a slate, and WithReward has a reward function for one request. Agents,
-// learners and policies never change, so any number of goroutines can share
-// them. To take a new file, load it and replace the pointer to the agent.
+// Here featurize is an ArmFeaturizer, which makes the features Python's makes.
+// LoadAgent and LoadContextualAgent are for Python's other two agents, and
+// WithReward is for a reward function.
 //
-// Underneath, LoadLearner reads a single model, whose Posterior makes draws, and
-// a Policy chooses arms from them. The README has a whole server, and the
-// answers in the repository's conformance folder hold both languages to the same
+// Agents, learners and policies never change, so any number of goroutines can
+// share them. To take a new file, load it and replace the pointer to the agent.
+//
+// Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
+// Policy chooses arms from them. The README has whole programs, and the answers
+// in the repository's conformance folder hold both languages to the same
 // behaviour.
 package bayesianbandits
 
@@ -37,36 +32,81 @@ import (
 	"math/rand/v2"
 )
 
-// DrawFunc makes size fresh posterior draws for the context being decided,
-// one row per arm. The policy is done with them before it asks again, so the
-// rows can be reused.
-type DrawFunc func(size int) ([][]float64, error)
+// DrawFunc makes size fresh posterior draws for the contexts being decided,
+// samples[arm][context][draw]. The policy is done with them before it asks
+// again, so they can be reused.
+type DrawFunc func(size int) ([][][]float64, error)
 
-// A Policy chooses arms from posterior draws, samples[arm][draw]. Agents call
-// it, so most programs only make one. The policies here never change after they
-// are made, so requests can share one. An agent always gives them a *rand.Rand,
-// and without an agent nil stands for the numbers of math/rand/v2 itself.
+// A Policy chooses arms from posterior draws, samples[arm][context][draw].
+// Agents call it, so most programs only make one. The policies here never change
+// after they are made, so any number of pulls can share one. An agent always
+// gives them a *rand.Rand, and without an agent nil stands for the numbers of
+// math/rand/v2 itself.
+//
+// An agent can hand over the contexts of a pull a few at a time, one call after
+// another. The draws are gone once a method returns.
 //
 // A policy of your own needs both Select methods, also if it embeds one of
 // these: otherwise the probabilities are those of the embedded policy's choices.
 type Policy interface {
-	// SamplesNeeded is how many draws of each arm an agent makes for a choice.
+	// SamplesNeeded is how many draws an agent makes of each arm in a context.
 	SamplesNeeded() int
 
-	// Select chooses one arm when topK is 0, and otherwise a slate of
-	// min(topK, arms) different arms, best slot first. The arms that
-	// EpsilonGreedy explores are in random order.
-	Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error)
+	// Select returns picks[context][slot]: one arm for each context when topK
+	// is 0, and otherwise a slate of min(topK, arms) different arms, best slot
+	// first. The arms that EpsilonGreedy explores are in random order.
+	Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error)
 
 	// SelectWithProbabilities also returns the probability each arm had of
-	// each slot, probabilities[slot][arm]. Only ThompsonSampling calls draw,
-	// so the others accept nil.
-	SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, draw DrawFunc) ([]int, [][]float64, error)
+	// each slot, probabilities[context][slot][arm]. Only ThompsonSampling calls
+	// draw, so the others accept nil.
+	SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error)
 }
 
-// checkSamples reports the number of slots to fill, or what is wrong.
-func checkSamples(samples [][]float64, topK int) (int, error) {
+// drawCells caps the draws held at once, in numbers, if they can be split: 512 KiB.
+const drawCells = 1 << 16
+
+// A decider is a policy that settles one context at a time, from
+// draws[arm][draw].
+type decider interface {
+	decide(draws [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error)
+}
+
+func decideEach(p decider, samples [][][]float64, topK int, rng decisions, probabilities bool) ([][]int, [][][]float64, error) {
+	return eachContext(samples, func(_ int, draws [][]float64) ([]int, [][]float64, error) {
+		return p.decide(draws, topK, rng, probabilities)
+	})
+}
+
+// eachContext collects what decide says of every context.
+func eachContext(samples [][][]float64, decide func(context int, draws [][]float64) ([]int, [][]float64, error)) ([][]int, [][][]float64, error) {
 	if len(samples) == 0 || len(samples[0]) == 0 {
+		return nil, nil, errors.New("bayesianbandits: no draws to choose from")
+	}
+	contexts := len(samples[0])
+	for arm, rows := range samples {
+		if len(rows) != contexts {
+			return nil, nil, fmt.Errorf("bayesianbandits: arm %d has draws for %d contexts, arm 0 for %d", arm, len(rows), contexts)
+		}
+	}
+	picks, probabilities := make([][]int, contexts), make([][][]float64, contexts)
+	draws := make([][]float64, len(samples))
+	for i := range contexts {
+		for arm, rows := range samples {
+			draws[arm] = rows[i]
+		}
+		var err error
+		if picks[i], probabilities[i], err = decide(i, draws); err != nil {
+			return nil, nil, err
+		}
+	}
+	return picks, probabilities, nil
+}
+
+// checkSamples reports the number of slots to fill in one context, or what is
+// wrong.
+func checkSamples(samples [][]float64, topK int) (int, error) {
+	if len(samples[0]) == 0 {
 		return 0, errors.New("bayesianbandits: no draws to choose from")
 	}
 	for arm, row := range samples {

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -14,6 +16,11 @@ func must[T Policy](policy T, err error) Policy {
 		panic(err)
 	}
 	return policy
+}
+
+// normalContexts are normalDraws for one context.
+func normalContexts(arms, size int, rng *rand.Rand) [][][]float64 {
+	return alone(normalDraws(arms, size, rng))
 }
 
 // normalDraws draws arms whose means fall and whose spreads grow, so that
@@ -45,22 +52,23 @@ func TestPicksFollowProbabilities(t *testing.T) {
 				t.Parallel()
 				const arms = 5
 				draw := func(rng *rand.Rand) DrawFunc {
-					return func(size int) ([][]float64, error) { return normalDraws(arms, size, rng), nil }
+					return func(size int) ([][][]float64, error) { return normalContexts(arms, size, rng), nil }
 				}
 				rng := rand.New(rand.NewPCG(1, uint64(topK)))
-				samples := normalDraws(arms, policy.SamplesNeeded(), rng)
-				_, want, err := policy.SelectWithProbabilities(samples, topK, rng, draw(rng))
+				samples := normalContexts(arms, policy.SamplesNeeded(), rng)
+				_, tables, err := policy.SelectWithProbabilities(samples, rng, draw(rng), topK)
 				if err != nil {
 					t.Fatal(err)
 				}
+				want := tables[0]
 				counts := make([][][]float64, workers)
 				rng = rand.New(rand.NewPCG(3, 3))
-				plain, err := policy.Select(samples, topK, rng)
+				plain, err := policy.Select(samples, rng, topK)
 				if err != nil {
 					t.Fatal(err)
 				}
 				rng = rand.New(rand.NewPCG(3, 3))
-				if picks, _, err := policy.SelectWithProbabilities(samples, topK, rng, draw(rng)); !slices.Equal(picks, plain) {
+				if picks, _, err := policy.SelectWithProbabilities(samples, rng, draw(rng), topK); !reflect.DeepEqual(picks, plain) {
 					t.Errorf("Select picked %v, SelectWithProbabilities %v: %v", plain, picks, err)
 				}
 				var wait sync.WaitGroup
@@ -75,11 +83,12 @@ func TestPicksFollowProbabilities(t *testing.T) {
 							if name == "thompson" { // its chance is in the draw
 								samples, _ = draw(rng)(1)
 							}
-							picks, err := policy.Select(samples, topK, rng)
-							if err != nil || len(picks) != len(want) {
-								t.Errorf("picked %v: %v", picks, err)
+							slates, err := policy.Select(samples, rng, topK)
+							if err != nil || len(slates) != 1 || len(slates[0]) != len(want) {
+								t.Errorf("picked %v: %v", slates, err)
 								return
 							}
+							picks := slates[0]
 							addPicks(counts[w], picks, 1)
 							if slices.Sort(picks); len(slices.Compact(picks)) != len(want) {
 								t.Error("an arm was picked twice")
@@ -108,7 +117,7 @@ func TestPicksFollowProbabilities(t *testing.T) {
 
 // TestOnePlace has slates of one arm, which are the arm that is picked alone.
 func TestOnePlace(t *testing.T) {
-	samples := [][]float64{{3, 1, 2, 0}, {2, 3, 0, 1}, {0, 2, 3, 1}, {1, 0, 1, 3}}
+	samples := alone([][]float64{{3, 1, 2, 0}, {2, 3, 0, 1}, {0, 2, 3, 1}, {1, 0, 1, 3}})
 	for name, policy := range map[string]Policy{
 		"ThompsonSampling":            &ThompsonSampling{10},
 		"UpperConfidenceBound":        &UpperConfidenceBound{0.7, 4},
@@ -117,17 +126,72 @@ func TestOnePlace(t *testing.T) {
 		"InformationDirectedSampling": &InformationDirectedSampling{4},
 	} {
 		for seed := range uint64(100) {
-			alone, err := policy.Select(samples, 0, rand.New(rand.NewPCG(1, seed)))
+			one, err := policy.Select(samples, rand.New(rand.NewPCG(1, seed)), 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			slate, err := policy.Select(samples, 1, rand.New(rand.NewPCG(1, seed)))
+			slate, err := policy.Select(samples, rand.New(rand.NewPCG(1, seed)), 1)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(alone, slate) {
-				t.Fatalf("%s, seed %d: picked %v, and %v for a slate of one", name, seed, alone, slate)
+			if !reflect.DeepEqual(one, slate) {
+				t.Fatalf("%s, seed %d: picked %v, and %v for a slate of one", name, seed, one, slate)
 			}
+		}
+	}
+}
+
+// TestContexts gives the policies several contexts, which they have to treat as
+// they do each alone.
+func TestContexts(t *testing.T) {
+	const arms, contexts, slots = 4, 3, 2
+	rng := rand.New(rand.NewPCG(4, 4))
+	table := func(size int) [][][]float64 { // arms × contexts × draws
+		out := make([][][]float64, arms)
+		for arm := range out {
+			out[arm] = normalDraws(contexts, size, rng)
+		}
+		return out
+	}
+	of := func(draws [][][]float64, i int) [][][]float64 { // context i of them
+		out := make([][][]float64, arms)
+		for arm := range out {
+			out[arm] = draws[arm][i : i+1]
+		}
+		return out
+	}
+	for name, policy := range map[string]Policy{
+		"ThompsonSampling":            &ThompsonSampling{50},
+		"UpperConfidenceBound":        &UpperConfidenceBound{0.7, 9},
+		"EpsilonGreedy":               &EpsilonGreedy{0.5, 9},
+		"EXP3A":                       &EXP3A{0.1, 1, 9},
+		"InformationDirectedSampling": &InformationDirectedSampling{9},
+	} {
+		samples, more := table(policy.SamplesNeeded()), table(50)
+		draw := func(draws [][][]float64) DrawFunc {
+			return func(size int) ([][][]float64, error) { return draws, nil }
+		}
+		seeded := func() *rand.Rand { return rand.New(rand.NewPCG(5, 5)) }
+		picks, chances, err := policy.SelectWithProbabilities(samples, seeded(), draw(more), slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := policy.Select(samples, seeded(), slots)
+		if err != nil || !reflect.DeepEqual(plain, picks) {
+			t.Errorf("%s: Select picked %v, SelectWithProbabilities %v: %v", name, plain, picks, err)
+		}
+		turns := seeded()
+		for i := range contexts {
+			slate, table, err := policy.SelectWithProbabilities(of(samples, i), turns, draw(of(more, i)), slots)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(slate[0], picks[i]) || !reflect.DeepEqual(table[0], chances[i]) {
+				t.Errorf("%s: context %d alone got %v %v, and with the others %v %v", name, i, slate[0], table[0], picks[i], chances[i])
+			}
+		}
+		if slices.Equal(chances[0][0], chances[1][0]) {
+			t.Errorf("%s: two contexts have the same probabilities %v", name, chances[0][0])
 		}
 	}
 }
@@ -170,17 +234,18 @@ func TestRandomSlates(t *testing.T) {
 }
 
 func TestThompsonSamplingDrawsInBatches(t *testing.T) {
-	const draws = propensityCells + 2 // the last batch is a short one
+	const draws = drawCells + 2 // the last batch is a short one
 	policy := must(NewThompsonSampling(draws))
 	asked := 0
-	_, probabilities, err := policy.SelectWithProbabilities([][]float64{{1}, {0}}, 0, nil, func(size int) ([][]float64, error) {
+	samples := [][][]float64{{{1}, {1}, {1}}, {{0}, {0}, {0}}}
+	_, probabilities, err := policy.SelectWithProbabilities(samples, nil, func(size int) ([][][]float64, error) {
 		asked += size
-		if 2*size > propensityCells {
+		if 6*size > drawCells {
 			t.Errorf("asked for %d draws at once", size)
 		}
-		return newTable(2, size), nil
-	})
-	if err != nil || asked != draws || probabilities[0][0] != 1 {
+		return [][][]float64{newTable(3, size), newTable(3, size)}, nil
+	}, 0)
+	if err != nil || asked != draws || probabilities[2][0][0] != 1 {
 		t.Errorf("asked for %d draws, probabilities %v, error %v", asked, probabilities, err)
 	}
 }
@@ -214,8 +279,8 @@ func TestFastPaths(t *testing.T) {
 			low, high := row[int(at)], row[int(math.Ceil(at))]
 			quantiles[arm] = low + (high-low)*(at-math.Floor(at))
 		}
-		picks, err := must(NewUpperConfidenceBound(alpha, size)).Select(ties, topK, nil)
-		if want := rank(quantiles, slots); err != nil || !slices.Equal(picks, want) {
+		picks, err := must(NewUpperConfidenceBound(alpha, size)).Select(alone(ties), nil, topK)
+		if want := rank(quantiles, slots); err != nil || !slices.Equal(picks[0], want) {
 			t.Fatalf("quantile %v of %v: picked %v, want %v, error %v", alpha, ties, picks, want, err)
 		}
 
@@ -225,13 +290,13 @@ func TestFastPaths(t *testing.T) {
 		for draw := range size {
 			addPicks(wins, rankDraw(ties, draw, slots), 1)
 		}
-		_, got, err := must(NewThompsonSampling(size)).SelectWithProbabilities(first, topK, nil, func(int) ([][]float64, error) { return ties, nil })
+		_, got, err := must(NewThompsonSampling(size)).SelectWithProbabilities(alone(first), nil, func(int) ([][][]float64, error) { return alone(ties), nil }, topK)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for slot := range wins {
-			if scale(wins[slot], 1/float64(size+1)); !near(got[slot], wins[slot]) {
-				t.Fatalf("draws %v: slot %d probabilities %v, want %v", ties, slot, got[slot], wins[slot])
+			if scale(wins[slot], 1/float64(size+1)); !near(got[0][slot], wins[slot]) {
+				t.Fatalf("draws %v: slot %d probabilities %v, want %v", ties, slot, got[0][slot], wins[slot])
 			}
 		}
 	}
@@ -278,17 +343,17 @@ func TestQuantileOfInfiniteDraws(t *testing.T) {
 
 // TestNilIsGosOwnRandomness gives every policy nil for its random numbers.
 func TestNilIsGosOwnRandomness(t *testing.T) {
-	samples := normalDraws(6, 20, rand.New(rand.NewPCG(1, 1)))
+	samples := normalContexts(6, 20, rand.New(rand.NewPCG(1, 1)))
 	for _, policy := range []Policy{
 		must(NewThompsonSampling(10)), must(NewUpperConfidenceBound(0.7, 20)), must(NewEpsilonGreedy(0.9, 20)),
 		must(NewEXP3A(0.5, 1, 20)), must(NewInformationDirectedSampling(20)),
 	} {
-		draw := func(n int) ([][]float64, error) { return normalDraws(6, n, rand.New(rand.NewPCG(2, 2))), nil }
+		draw := func(n int) ([][][]float64, error) { return normalContexts(6, n, rand.New(rand.NewPCG(2, 2))), nil }
 		for range 50 {
-			if _, err := policy.Select(samples, 2, nil); err != nil {
+			if _, err := policy.Select(samples, nil, 2); err != nil {
 				t.Error(err)
 			}
-			if _, _, err := policy.SelectWithProbabilities(samples, 2, nil, draw); err != nil {
+			if _, _, err := policy.SelectWithProbabilities(samples, nil, draw, 2); err != nil {
 				t.Error(err)
 			}
 		}
@@ -316,24 +381,30 @@ func TestBadInput(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 1))
 	thompson := must(NewThompsonSampling(10))
 	exp3a := must(NewEXP3A(0, 1, 2))
+	two := alone([][]float64{{1}, {2}})
 	for name, c := range map[string]struct {
 		policy  Policy
-		samples [][]float64
+		samples [][][]float64
 		topK    int
 		draw    DrawFunc
+		says    string
 	}{
-		"no arms":       {exp3a, nil, 0, nil},
-		"no draws":      {exp3a, [][]float64{{}, {}}, 0, nil},
-		"uneven draws":  {exp3a, [][]float64{{1, 2}, {1}}, 0, nil},
-		"negative topK": {exp3a, [][]float64{{1, 2}}, -1, nil},
-		"no draw":       {thompson, [][]float64{{1}, {2}}, 0, nil},
-		"too few draws": {thompson, [][]float64{{1}, {2}}, 0, func(int) ([][]float64, error) { return newTable(2, 1), nil }},
-		"too few arms":  {thompson, [][]float64{{1}, {2}}, 0, func(n int) ([][]float64, error) { return newTable(1, n), nil }},
-		"count of zero": {&ThompsonSampling{}, [][]float64{{1}, {2}}, 0, func(n int) ([][]float64, error) { return newTable(2, n), nil }},
-		"failed draw":   {thompson, [][]float64{{1}, {2}}, 0, func(int) ([][]float64, error) { return nil, fmt.Errorf("failed") }},
+		"no arms":          {exp3a, nil, 0, nil, "no draws"},
+		"no contexts":      {exp3a, [][][]float64{{}, {}}, 0, nil, "no draws"},
+		"no draws":         {exp3a, alone([][]float64{{}, {}}), 0, nil, "no draws"},
+		"uneven draws":     {exp3a, alone([][]float64{{1, 2}, {1}}), 0, nil, "arm 1 has 1 draws, arm 0 has 2"},
+		"uneven contexts":  {exp3a, [][][]float64{{{1}}, {{1}, {2}}}, 0, nil, "arm 1 has draws for 2 contexts, arm 0 for 1"},
+		"negative topK":    {exp3a, alone([][]float64{{1, 2}}), -1, nil, "topK must be"},
+		"no draw":          {thompson, two, 0, nil, "needs draw"},
+		"too few draws":    {thompson, two, 0, func(int) ([][][]float64, error) { return alone(newTable(2, 1)), nil }, "for 10 draws, got 1"},
+		"too few arms":     {thompson, two, 0, func(n int) ([][][]float64, error) { return alone(newTable(1, n)), nil }, "2 arms in 1 contexts"},
+		"too few contexts": {thompson, [][][]float64{{{1}, {1}}, {{2}, {2}}}, 0, func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }, "2 arms in 2 contexts"},
+		"uneven new draws": {thompson, two, 0, func(n int) ([][][]float64, error) { return [][][]float64{newTable(1, n), newTable(1, 1)}, nil }, "arm 1 has 1 draws"},
+		"count of zero":    {&ThompsonSampling{}, two, 0, func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }, "must be positive"},
+		"failed draw":      {thompson, two, 0, func(int) ([][][]float64, error) { return nil, fmt.Errorf("failed") }, "failed"},
 	} {
-		if _, _, err := c.policy.SelectWithProbabilities(c.samples, c.topK, rng, c.draw); err == nil {
-			t.Errorf("%s: no error", name)
+		if _, _, err := c.policy.SelectWithProbabilities(c.samples, rng, c.draw, c.topK); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: error %v, want one about %q", name, err, c.says)
 		}
 	}
 }
@@ -353,7 +424,7 @@ func BenchmarkPolicies(b *testing.B) {
 		for _, p := range policies {
 			rng := rand.New(rand.NewPCG(1, 1))
 			samples := newTable(arms, p.policy.SamplesNeeded())
-			more := newTable(arms, propensityCells/arms)
+			more := newTable(arms, drawCells/arms)
 			for arm := range samples {
 				mean := rng.NormFloat64() / 2
 				for _, row := range [][]float64{samples[arm], more[arm]} {
@@ -362,10 +433,10 @@ func BenchmarkPolicies(b *testing.B) {
 					}
 				}
 			}
-			batch := make([][]float64, arms)
-			draw := func(size int) ([][]float64, error) {
+			batch, contexts := alone(newTable(arms, 0)), alone(samples)
+			draw := func(size int) ([][][]float64, error) {
 				for arm := range batch {
-					batch[arm] = more[arm][:size]
+					batch[arm][0] = more[arm][:size]
 				}
 				return batch, nil
 			}
@@ -374,13 +445,13 @@ func BenchmarkPolicies(b *testing.B) {
 				b.Run(name+"/select", func(b *testing.B) {
 					b.ReportAllocs()
 					for i := 0; i < b.N; i++ {
-						p.policy.Select(samples, topK, rng)
+						p.policy.Select(contexts, rng, topK)
 					}
 				})
 				b.Run(name+"/probabilities", func(b *testing.B) {
 					b.ReportAllocs()
 					for i := 0; i < b.N; i++ {
-						p.policy.SelectWithProbabilities(samples, topK, rng, draw)
+						p.policy.SelectWithProbabilities(contexts, rng, draw, topK)
 					}
 				})
 			}

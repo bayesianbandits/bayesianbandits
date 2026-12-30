@@ -7,9 +7,6 @@ import (
 	"math/rand/v2"
 )
 
-// propensityCells caps one batch of extra draws, in numbers: 512 KiB.
-const propensityCells = 1 << 16
-
 // ThompsonSampling plays the arms whose single joint draw is largest. The
 // draws must be joint across arms: arms sharing a model share its draw.
 type ThompsonSampling struct{ propensitySamples int }
@@ -28,12 +25,15 @@ func NewThompsonSampling(propensitySamples int) (*ThompsonSampling, error) {
 
 func (p *ThompsonSampling) SamplesNeeded() int { return 1 }
 
-func (p *ThompsonSampling) Select(samples [][]float64, topK int, _ *rand.Rand) ([]int, error) {
-	slots, err := checkSamples(samples, topK)
-	if err != nil {
-		return nil, err
-	}
-	return rankDraw(samples, 0, slots), nil
+func (p *ThompsonSampling) Select(samples [][][]float64, _ *rand.Rand, topK int) ([][]int, error) {
+	picks, _, err := eachContext(samples, func(_ int, draws [][]float64) ([]int, [][]float64, error) {
+		slots, err := checkSamples(draws, topK)
+		if err != nil {
+			return nil, nil, err
+		}
+		return rankDraw(draws, 0, slots), nil, nil
+	})
+	return picks, err
 }
 
 // rankDraw is the k best arms in one draw.
@@ -48,8 +48,8 @@ func rankDraw(samples [][]float64, draw, k int) []int {
 // SelectWithProbabilities counts how often each arm takes each slot, over the
 // deciding draw and propensitySamples more from draw. Counting the deciding
 // draw keeps a chosen arm's probability above zero.
-func (p *ThompsonSampling) SelectWithProbabilities(samples [][]float64, topK int, _ *rand.Rand, draw DrawFunc) ([]int, [][]float64, error) {
-	slots, err := checkSamples(samples, topK)
+func (p *ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	picks, err := p.Select(samples, nil, topK)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,10 +59,13 @@ func (p *ThompsonSampling) SelectWithProbabilities(samples [][]float64, topK int
 	if draw == nil {
 		return nil, nil, errors.New("bayesianbandits: ThompsonSampling needs draw to estimate probabilities")
 	}
-	picks := rankDraw(samples, 0, slots)
-	wins := newTable(slots, len(samples))
-	addPicks(wins, picks, 1)
-	batch := min(p.propensitySamples, max(1, propensityCells/len(samples)))
+	arms, contexts, slots := len(samples), len(picks), len(picks[0])
+	wins := make([][][]float64, contexts)
+	for i, slate := range picks {
+		wins[i] = newTable(slots, arms)
+		addPicks(wins[i], slate, 1)
+	}
+	batch := min(p.propensitySamples, max(1, drawCells/(arms*contexts)))
 	counter := newWinCounter(slots)
 	for left := p.propensitySamples; left > 0; left -= batch {
 		size := min(batch, left)
@@ -70,17 +73,28 @@ func (p *ThompsonSampling) SelectWithProbabilities(samples [][]float64, topK int
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err := checkSamples(more, 0); err != nil {
+		if len(more) != arms || len(more[0]) != contexts {
+			return nil, nil, fmt.Errorf("bayesianbandits: asked draw for %d arms in %d contexts, and it gave others", arms, contexts)
+		}
+		_, _, err = eachContext(more, func(i int, draws [][]float64) ([]int, [][]float64, error) {
+			if _, err := checkSamples(draws, 0); err != nil {
+				return nil, nil, err
+			}
+			if len(draws[0]) != size {
+				return nil, nil, fmt.Errorf("bayesianbandits: asked draw for %d draws, got %d", size, len(draws[0]))
+			}
+			counter.count(draws, wins[i])
+			return nil, nil, nil
+		})
+		if err != nil {
 			return nil, nil, err
 		}
-		if len(more) != len(samples) || len(more[0]) != size {
-			return nil, nil, fmt.Errorf("bayesianbandits: asked draw for %d arms by %d draws, got %d by %d", len(samples), size, len(more), len(more[0]))
-		}
-		counter.count(more, wins)
 	}
-	for _, slot := range wins {
-		for arm := range slot {
-			slot[arm] /= float64(p.propensitySamples + 1)
+	for _, table := range wins {
+		for _, slot := range table {
+			for arm := range slot {
+				slot[arm] /= float64(p.propensitySamples + 1)
+			}
 		}
 	}
 	return picks, wins, nil

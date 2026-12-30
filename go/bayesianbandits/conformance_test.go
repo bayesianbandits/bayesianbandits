@@ -195,6 +195,16 @@ func readJSON(t *testing.T, path string, into any) {
 	}
 }
 
+// alone is the draws of a single context, draws[arm][draw], as a policy takes
+// them.
+func alone(draws [][]float64) [][][]float64 {
+	out := make([][][]float64, len(draws))
+	for arm, row := range draws {
+		out[arm] = [][]float64{row}
+	}
+	return out
+}
+
 func TestCases(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(folder, "policies", "*.json"))
 	if err != nil || len(files) == 0 {
@@ -222,9 +232,9 @@ func runCase(t *testing.T, c testCase) {
 		t.Fatal(err)
 	}
 	used := 0
-	draw := func(size int) ([][]float64, error) {
+	draw := func(size int) ([][][]float64, error) {
 		used += size
-		return floats(c.MoreSamples, used-size, used), nil
+		return alone(floats(c.MoreSamples, used-size, used)), nil
 	}
 
 	samples := floats(c.Samples, 0, len(c.Samples[0]))
@@ -238,21 +248,20 @@ func runCase(t *testing.T, c testCase) {
 	}()
 	for _, probabilities := range []bool{true, false} {
 		rng := &replay{t, c.Decisions}
-		var picks []int
-		var got [][]float64
+		var slates [][]int
+		var tables [][][]float64
 		var err error
-		if p, ok := policy.(interface {
-			decide([][]float64, int, decisions, bool) ([]int, [][]float64, error)
-		}); ok {
-			picks, got, err = p.decide(samples, topK, rng, probabilities)
+		if p, ok := policy.(decider); ok {
+			slates, tables, err = decideEach(p, alone(samples), topK, rng, probabilities)
 		} else if probabilities {
-			picks, got, err = policy.SelectWithProbabilities(samples, topK, nil, draw)
+			slates, tables, err = policy.SelectWithProbabilities(alone(samples), nil, draw, topK)
 		} else {
-			picks, err = policy.Select(samples, topK, nil)
+			slates, err = policy.Select(alone(samples), nil, topK)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		picks := slates[0]
 		if fmt.Sprint(picks) != fmt.Sprint(wantPicks) {
 			t.Errorf("picked %v, want %v", picks, wantPicks)
 		}
@@ -262,6 +271,7 @@ func runCase(t *testing.T, c testCase) {
 		if !probabilities {
 			return
 		}
+		got := tables[0]
 		if len(got) != len(wantProbabilities) {
 			t.Fatalf("%d slots, want %d", len(got), len(wantProbabilities))
 		}

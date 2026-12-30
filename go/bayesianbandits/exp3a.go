@@ -32,13 +32,13 @@ func NewEXP3A(gamma, eta float64, samples int) (*EXP3A, error) {
 
 func (p *EXP3A) SamplesNeeded() int { return p.samples }
 
-func (p *EXP3A) Select(samples [][]float64, topK int, rng *rand.Rand) ([]int, error) {
-	picks, _, err := p.decide(samples, topK, from(rng), false)
+func (p *EXP3A) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
-func (p *EXP3A) SelectWithProbabilities(samples [][]float64, topK int, rng *rand.Rand, _ DrawFunc) ([]int, [][]float64, error) {
-	return p.decide(samples, topK, from(rng), true)
+func (p *EXP3A) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	return decideEach(p, samples, topK, from(rng), true)
 }
 
 func (p *EXP3A) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {

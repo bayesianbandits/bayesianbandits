@@ -269,15 +269,8 @@ func FuzzRead(f *testing.F) {
 		row := Row{[]int{0, 1, 0}, []float64{1, 2, 1}}
 		if learner, err := read(r, size, newLearner); err == nil {
 			for _, rows := range [][]Row{{row}, {row, row, row, row}, {{nil, []float64{1}}}} {
-				p, err := learner.WithRand(rng).Posterior(rows)
-				if err != nil {
-					continue
-				}
-				for _, size := range []int{1, 5} {
-					if _, err := p.Sample(size); err != nil {
-						t.Fatal(err)
-					}
-				}
+				learner.WithRand(rng).Sample(rows, 1)
+				learner.WithRand(rng).Sample(rows, 5)
 			}
 			return
 		}
@@ -290,16 +283,17 @@ func FuzzRead(f *testing.F) {
 		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[any], error) {
 			return newContextualAgent[any](file, state, serving, policy)
 		}); err == nil {
-			agent.WithRand(rng).PullTopKWithProbabilities(row, 2)
+			agent.WithRand(rng).PullTopKWithProbabilities([]Row{row, row}, 2)
 		}
-		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[any], error) {
-			return newLipschitzContextualAgent[any](file, state, serving, policy)
+		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[Row, any], error) {
+			return newLipschitzContextualAgent(file, state, serving, policy, func(contexts []Row, tokens []any) (rows []Row, _ error) {
+				for range tokens {
+					rows = append(rows, contexts...)
+				}
+				return rows, nil
+			})
 		}); err == nil {
-			rows := make([]Row, len(agent.tokens))
-			for i := range rows {
-				rows[i] = row
-			}
-			agent.WithRand(rng).PullTopKWithProbabilities(rows, 2)
+			agent.WithRand(rng).PullTopKWithProbabilities([]Row{row, row}, 2)
 		}
 	})
 }
