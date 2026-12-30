@@ -44,8 +44,18 @@ uv run pytest benchmarks/ -v --override-ini="addopts=" --benchmark-compare=basel
 
 Saved baselines go to `.benchmarks/`.
 
+## Go module and conformance cases
+
+`go/bayesianbandits/` reimplements the policies. `conformance/` holds the recorded answers both languages must give (see its README).
+
+- **Go tests**: `cd go/bayesianbandits && go test -count=1 ./...` (without `-count=1`, Go reuses a pass after the cases change)
+- A policy change in Python needs new cases, and the same change in Go or a reason in `conformance/support.json`
+- Never change a recorded answer to make a test pass. Ask the maintainer first
+
 ## Project Structure
 
 - Source code: `src/bayesianbandits/`
 - Tests: `tests/`
 - Benchmarks: `benchmarks/`
+- Go module: `go/bayesianbandits/`
+- Shared recorded answers: `conformance/`

@@ -1,0 +1,35 @@
+name: Go
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+jobs:
+  test:
+    name: Go tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        # arm64 fuses multiply-adds, so it rounds differently
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    defaults:
+      run:
+        working-directory: go/bayesianbandits
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet ./...
+
+      - name: Run tests
+        # -count=1: a cached pass ignores changes to conformance/
+        run: go test -race -count=1 ./...
