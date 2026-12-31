@@ -135,6 +135,18 @@ func TestOnePlace(t *testing.T) {
 	}
 }
 
+// TestNoTableForPicks checks that only a caller who asks for probabilities pays
+// for a table of them. InformationDirectedSampling needs its own to pick.
+func TestNoTableForPicks(t *testing.T) {
+	samples := [][]float64{{3}, {2}, {0}, {1}}
+	for _, policy := range []decider{UpperConfidenceBound{0.7, 1}, EpsilonGreedy{0.5, 1}, EXP3A{0.1, 1, 1}} {
+		_, table, err := policy.decide(samples, 2, from(nil), false)
+		if table != nil || err != nil {
+			t.Errorf("%T: table %v, error %v", policy, table, err)
+		}
+	}
+}
+
 // TestContexts gives the policies several contexts, which they have to treat as
 // they do each alone.
 func TestContexts(t *testing.T) {

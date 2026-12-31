@@ -35,7 +35,8 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"NaN moved with the smallest", "upper_confidence_bound.go", "if v < pivot {", "if !(v >= pivot) {"},
 	{"NaN above the quantile ignored", "upper_confidence_bound.go", "if !(v > b) {", "if v < b || b != b {"},
 
-	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(probabilities, picks, 1-p.epsilon)", "addPicks(probabilities, picks, 1-p.epsilon-p.epsilon/float64(arms))"},
+	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(table, best, 1-p.epsilon)", "addPicks(table, best, 1-p.epsilon-p.epsilon/float64(arms))"},
+	{"certain of the arm it explored", "epsilon_greedy.go", "addPicks(table, best,", "addPicks(table, picks,"},
 	{"explores when it should not", "epsilon_greedy.go", "rng.uniform() < p.epsilon", "rng.uniform() > p.epsilon"},
 	{"explores one arm of a slate", "epsilon_greedy.go", "picks = rng.choose(arms, slots)", "picks[0] = rng.integer(arms)"},
 
