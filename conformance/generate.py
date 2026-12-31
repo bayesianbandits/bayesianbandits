@@ -350,6 +350,19 @@ def recipes() -> Iterator[Case]:
         for top_k in (None, 3):
             name = f"ids-{label}-top-{top_k}"
             yield case(name, ids, {"samples": n_draws}, top_k, samples)
+    # arms that a reward function rules out: only a slate with room left has them
+    out, odd = [-inf] * 4, [nan, -inf, -inf, nan]
+    ids_ruled_out = {
+        "ruled-out": [out, [0, 3, 1, 1], [2, 0, 1, 0], out, [1, 1, 2, 0]],
+        # with an arm that is out in some draws only, which is an overflow
+        "ruled-out-odd": [[1, -inf, 0, 2], odd, [0, 3, 1, 1], [1, 1, 2, 0], out],
+        "ruled-out-but-one": [out, [-5, -7, -6, -5], odd],
+        "all-ruled-out": [out, odd, out],
+    }
+    for label, samples in ids_ruled_out.items():
+        for top_k in (None, 2, 5):
+            name = f"ids-{label}-top-{top_k}"
+            yield case(name, ids, {"samples": 4}, top_k, samples)
 
 
 def answer(case: Case) -> Case:

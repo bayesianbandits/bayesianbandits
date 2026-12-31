@@ -22,21 +22,32 @@ from ._base import PolicyDefaultUpdate
 
 def _finite_draws(
     samples: NDArray[np.float64], rng: np.random.Generator
-) -> NDArray[np.float64]:
-    """Replace non-finite draws so one overflow cannot pin a decision.
+) -> Tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Finite draws, and the ``(n_arms, n_contexts)`` arms still in the running.
 
-    A single ``inf`` or ``nan`` (a log-link GLM overflowing, say) makes
-    that context's regret and gain non-finite for *every* arm, and the
-    resolved-posterior fallback would then deterministically play the
-    overflowed arm on every call. Each offending draw is replaced, for
-    all arms of its context, by a random finite draw of the same
-    context, keeping within-draw coherence; a context with no finite
-    draw is zeroed, leaving its arms tied. Finite inputs pass through.
+    An arm at ``-inf`` or ``nan`` in every draw was ruled out, by a reward
+    function say, so it is not alive and its draws are zeroed. If that is
+    every arm of a context, they stay alive and tie.
+
+    Any other ``inf`` or ``nan`` is an overflow (of a log-link GLM, say),
+    which must not pin the decision: it makes that context's regret and
+    gain non-finite for *every* arm, and the resolved-posterior fallback
+    would then deterministically play the overflowed arm on every call.
+    Each offending draw is replaced, for all arms of its context, by a
+    random finite draw of the same context, keeping within-draw
+    coherence; a context with no finite draw is zeroed, leaving its arms
+    tied. Finite inputs pass through.
     """
     finite = np.isfinite(samples)
     if finite.all():
-        return samples
+        return samples, np.ones(samples.shape[:2], dtype=np.bool_)
     samples = samples.copy()
+    alive = cast(NDArray[np.bool_], np.any(finite, axis=-1))
+    if not alive.all():
+        alive |= np.any(samples == np.inf, axis=-1)
+        alive |= ~alive.any(axis=0)
+        samples[~alive] = 0.0
+        finite[~alive] = True
     good_draw = cast(NDArray[np.bool_], np.all(finite, axis=0))  # (n_contexts, n_draws)
     for ctx in np.flatnonzero(~np.all(good_draw, axis=1)):
         good = np.flatnonzero(good_draw[ctx])
@@ -45,7 +56,17 @@ def _finite_draws(
             samples[:, ctx, :] = 0.0
         else:
             samples[:, ctx, bad] = samples[:, ctx, rng.choice(good, size=bad.size)]
-    return samples
+    return samples, alive
+
+
+def _bring_back(
+    alive: NDArray[np.bool_], ruled_out: NDArray[np.bool_]
+) -> NDArray[np.bool_]:
+    """Make the ruled out arms of a context alive once no other arm is, and
+    return which arms that was."""
+    back = ruled_out & ~alive.any(axis=0)
+    alive |= back
+    return back
 
 
 def _vids_statistics(
@@ -395,6 +416,12 @@ class InformationDirectedSampling(PolicyDefaultUpdate[ContextType, TokenType]):
     distribution. No formal slate-bandit guarantee is claimed for
     :math:`k > 1`.
 
+    **Ruling arms out.** An arm whose reward is ``-inf`` or ``nan`` in
+    every draw is treated as if it were not there. It is only chosen when
+    no other arm is left, for a later slot of a slate or because all are
+    ruled out. Any other ``inf`` or ``nan`` is taken for an overflow, and
+    that draw is replaced by another one.
+
     **Applicability to this library.** The bounds above assume stationary
     rewards and exact posteriors, and the observation-noise factor relating
     :math:`v_a` to mutual information is common across arms only when
@@ -460,14 +487,15 @@ class InformationDirectedSampling(PolicyDefaultUpdate[ContextType, TokenType]):
         if top_k is None:
             return self.select_with_probabilities(samples, arms, rng)[0]
 
-        samples = _finite_draws(draw_contiguous(samples), rng)
+        samples, alive = _finite_draws(draw_contiguous(samples), rng)
+        ruled_out = ~alive
         n_arms, n_contexts, _ = samples.shape
         n_slots = min(top_k, n_arms)
 
-        alive = np.ones((n_arms, n_contexts), dtype=np.bool_)
         # masked (dead arms at -inf) and the boolean scratch are
         # maintained across slots instead of re-materialized per slot
         masked = samples.copy()
+        masked[ruled_out] = -np.inf
         indicator = np.empty_like(samples, dtype=np.bool_)
         ctx_idx = np.arange(n_contexts)
         choices = np.empty((n_slots, n_contexts), dtype=np.intp)
@@ -480,6 +508,7 @@ class InformationDirectedSampling(PolicyDefaultUpdate[ContextType, TokenType]):
             alive[picks, ctx_idx] = False
             if slot + 1 < n_slots:
                 masked[picks, ctx_idx, :] = -np.inf
+                masked[_bring_back(alive, ruled_out)] = 0.0
 
         return [
             [arms[choices[slot, ctx]] for slot in range(n_slots)]
@@ -522,14 +551,17 @@ class InformationDirectedSampling(PolicyDefaultUpdate[ContextType, TokenType]):
         With ``top_k``, select a slate per context as ``select`` does and
         return the ``(n_contexts, min(top_k, n_arms), n_arms)`` probability
         of each arm in each slot, summed over the earlier slots' paths."""
-        samples = _finite_draws(draw_contiguous(samples), rng)
+        samples, alive = _finite_draws(draw_contiguous(samples), rng)
         n_arms, n_contexts, _ = samples.shape
         if top_k is not None:
-            choices, probs = _slate_probabilities(samples, min(top_k, n_arms), rng)
+            choices, probs = _slate_probabilities(
+                samples, alive, min(top_k, n_arms), rng
+            )
             return [[arms[i] for i in row] for row in choices.T], probs
 
-        alive = np.ones((n_arms, n_contexts), dtype=np.bool_)
-        delta, v = _vids_statistics(samples, alive, masked=samples)
+        delta, v = _vids_statistics(
+            samples, alive, masked=samples if alive.all() else None
+        )
         picks, a_idx, b_idx, q = _sample_information_ratio_minimizer(
             delta, v, alive, rng
         )
@@ -542,7 +574,10 @@ class InformationDirectedSampling(PolicyDefaultUpdate[ContextType, TokenType]):
 
 
 def _slate_probabilities(
-    samples: NDArray[np.float64], n_slots: int, rng: np.random.Generator
+    samples: NDArray[np.float64],
+    alive: NDArray[np.bool_],
+    n_slots: int,
+    rng: np.random.Generator,
 ) -> Tuple[NDArray[np.intp], NDArray[np.float64]]:
     """``select``'s ``(n_slots, n_contexts)`` slate choices, drawing ``rng``
     as it does, and the ``(n_contexts, n_slots, n_arms)`` per-slot
@@ -553,7 +588,7 @@ def _slate_probabilities(
     probs = np.zeros((n_contexts, n_slots, n_arms))
     choices = np.empty((n_slots, n_contexts), dtype=np.intp)
     path_ctx = np.arange(n_contexts)
-    alive = np.ones((n_arms, n_contexts), dtype=np.bool_)
+    ruled_out = ~alive
     weight = np.ones(n_contexts)
     decision = np.arange(n_contexts)
     for slot in range(n_slots):
@@ -584,6 +619,7 @@ def _slate_probabilities(
         child_ctx = path_ctx[parent]
         child_alive = alive[:, parent]
         child_alive[child_arm[keep], np.arange(keep.size)] = False
+        _bring_back(child_alive, ruled_out[:, child_ctx])
 
         # paths reaching the same context and removed set face the same
         # subgame: merge them and add their weights

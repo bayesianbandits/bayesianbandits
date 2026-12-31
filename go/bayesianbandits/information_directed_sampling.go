@@ -10,6 +10,11 @@ import (
 // InformationDirectedSampling plays the mixture of at most two arms with the
 // smallest information ratio: expected regret squared over what playing would
 // reveal about which arm is best. The draws must be joint across arms.
+//
+// It decides as if arms with a reward of -Inf or NaN in every draw were not
+// there. They only fill the places of a slate that are left over. Any other
+// infinite reward or NaN is taken for an overflow, and that draw is replaced by
+// another one.
 type InformationDirectedSampling struct{ samples int }
 
 // NewInformationDirectedSampling makes the policy with 1000 samples.
@@ -65,6 +70,43 @@ func (p InformationDirectedSampling) decide(samples [][]float64, topK int, rng d
 	if err != nil {
 		return nil, nil, err
 	}
+	live := make([]int, 0, len(samples))
+	var ruledOut []int
+	for arm, row := range samples {
+		if slices.ContainsFunc(row, func(x float64) bool { return x > math.Inf(-1) }) {
+			live = append(live, arm)
+		} else {
+			ruledOut = append(ruledOut, arm)
+		}
+	}
+	if len(ruledOut) == 0 {
+		picks, table := fillSlots(samples, slots, rng, probabilities)
+		return picks, table, nil
+	}
+	picks, table := make([]int, 0, slots), newTable(slots, len(samples))
+	if len(live) > 0 {
+		rows := make([][]float64, len(live))
+		for i, arm := range live {
+			rows[i] = samples[arm]
+		}
+		chosen, chances := fillSlots(rows, min(slots, len(live)), rng, probabilities)
+		for slot, i := range chosen {
+			picks = append(picks, live[i])
+			for i, chance := range chances[slot] {
+				table[slot][live[i]] = chance
+			}
+		}
+	}
+	for _, arm := range ruledOut[:slots-len(picks)] {
+		table[len(picks)][arm] = 1
+		picks = append(picks, arm)
+		rng.uniform() // every slot takes one, as in Python
+	}
+	return picks, table, nil
+}
+
+// fillSlots chooses from arms that are all in play.
+func fillSlots(samples [][]float64, slots int, rng decisions, probabilities bool) ([]int, [][]float64) {
 	samples = finiteDraws(samples, rng)
 	picks := make([]int, slots)
 	table := newTable(slots, len(samples))
@@ -102,7 +144,7 @@ func (p InformationDirectedSampling) decide(samples [][]float64, topK int, rng d
 			paths = next[:1]
 		}
 	}
-	return picks, table, nil
+	return picks, table
 }
 
 // merge adds a path, or its weight when the same arms are left in another.

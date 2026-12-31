@@ -2,7 +2,7 @@
 Test suite for the variance-based information-directed sampling (IDS) policy.
 """
 
-from typing import List
+from typing import Any, List
 
 import numpy as np
 import pytest
@@ -441,6 +441,71 @@ class TestSelect:
             chosen = policy.select(samples, arms, rng)
             assert chosen[0] is arms[1]
             assert chosen[1] in arms  # tied context still selects
+
+    @pytest.mark.parametrize("worst", [-np.inf, np.nan])
+    def test_ruled_out_arms_are_as_good_as_gone(self, worst: float):
+        # The rest are decided as if they were alone, whichever arms are
+        # out in the other contexts.
+        rng = np.random.default_rng(3)
+        samples = rng.normal(size=(5, 3, 200)) * np.arange(1, 6)[:, None, None]
+        samples[[0, 2], 0] = worst
+        samples[1:, 1] = worst
+        samples[4, 2, 7] = np.inf  # an overflow, and no arm is out
+        arms = self.make_arms(5)
+        policy: Any = InformationDirectedSampling(samples=200)
+        for top_k in (None, 3):
+            _, probs = policy.select_with_probabilities(
+                samples, arms, np.random.default_rng(0), top_k=top_k
+            )
+            _, alone = policy.select_with_probabilities(
+                samples[[1, 3, 4], :1],
+                arms[:3],
+                np.random.default_rng(0),
+                top_k=top_k,
+            )
+            np.testing.assert_allclose(probs[0][..., [1, 3, 4]], alone[0], atol=1e-12)
+            np.testing.assert_allclose(probs[0].sum(axis=-1), 1.0)
+            assert np.all(probs[0][..., [0, 2]] == 0.0)
+        picks = [policy.select(samples, arms, rng) for _ in range(50)]
+        assert {row[0].action_token for row in picks} <= {1, 3, 4}
+        assert {row[1].action_token for row in picks} == {0}
+
+    @pytest.mark.parametrize("probabilities", [False, True])
+    def test_ruled_out_arms_fill_a_slate_last(self, probabilities: bool):
+        rng = np.random.default_rng(4)
+        samples = rng.normal(size=(5, 3, 100))
+        samples[[0, 3], 0] = -np.inf
+        samples[:, 1] = -np.inf
+        samples[1:, 2] = -np.inf
+        arms = self.make_arms(5)
+        policy: Any = InformationDirectedSampling(samples=100)
+        for _ in range(20):
+            if probabilities:
+                slates, probs = policy.select_with_probabilities(
+                    samples, arms, rng, top_k=5
+                )
+                np.testing.assert_allclose(probs.sum(axis=-1), 1.0)
+                np.testing.assert_allclose(probs.sum(axis=1), 1.0)
+                np.testing.assert_array_equal(probs[0, 3:], np.eye(5)[[0, 3]])
+            else:
+                slates = policy.select(samples, arms, rng, top_k=5)
+            tokens = [[arm.action_token for arm in slate] for slate in slates]
+            assert sorted(tokens[0][:3]) == [1, 2, 4] and tokens[0][3:] == [0, 3]
+            assert tokens[1:] == [[0, 1, 2, 3, 4]] * 2
+
+    def test_ruled_out_arms_leave_the_other_contexts_alone(self):
+        # Context 1 runs out of arms while context 0 has a tie that
+        # rounding breaks, so both routes have to round alike.
+        samples = np.full((4, 2, 3), -np.inf)
+        samples[:, 0] = [[3, 0, 0], [0, 3, 0], [0, 0, 1], [4, 4, 4]]
+        samples[0, 1] = 1.0
+        arms = self.make_arms(4)
+        policy = InformationDirectedSampling(samples=3)
+        chosen = policy.select(samples, arms, np.random.default_rng(0), top_k=2)
+        same, _ = policy.select_with_probabilities(
+            samples, arms, np.random.default_rng(0), top_k=2
+        )
+        assert chosen == same
 
     def test_select_does_not_mutate_its_input(self):
         samples = np.random.default_rng(6).normal(size=(4, 2, 150))

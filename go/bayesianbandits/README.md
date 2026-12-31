@@ -266,5 +266,4 @@ router.POST("/pick", func(c *gin.Context) {
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
 - **`policy.WithEpsilon(0.2)` on a line of its own.** It returns a changed policy and leaves `policy` as it was, so assign what it returns.
 - **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. `EpsilonGreedy` and `EXP3A` explore, so they can also choose it.
-- **`InformationDirectedSampling` with a reward of `-Inf`.** It leaves out every draw in which a reward is infinite, so with one arm ruled out none are left and it picks the first arm. Give that arm a finite reward below all others, such as `-1e6`.
 - **`current.Load()` twice in one request.** The second can be another agent, with its arms in another order.

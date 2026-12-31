@@ -24,11 +24,10 @@ import (
 // it several times for a context, with different draws. They belong to the pull,
 // so write into its rows, and copy what has to last longer.
 //
-// A reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
-// choose it only when no other with finite rewards is left, so ask for no more
-// arms than that. EpsilonGreedy and EXP3A explore, so they can still choose it.
-// InformationDirectedSampling leaves out a draw in which any reward is infinite,
-// so for that one give the arm a finite reward below all others.
+// A reward of -Inf in every draw rules an arm out: ThompsonSampling,
+// UpperConfidenceBound and InformationDirectedSampling choose it only when no
+// other with finite rewards is left, so ask for no more arms than that.
+// EpsilonGreedy and EXP3A explore, so they can still choose it.
 type Reward[C any, T comparable] func(context C, arms []T, draws [][]float64) error
 
 // An ArmFeaturizer makes the features of every arm in one context: row i is for

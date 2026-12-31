@@ -67,6 +67,13 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"overflow kept", "information_directed_sampling.go", "\tif overflowed == nil {\n\t\treturn samples", "\tif true {\n\t\treturn samples"},
 	{"overflow replaced by the first draw", "information_directed_sampling.go", "good[rng.integer(len(good))]", "good[0*rng.integer(len(good))]"},
 	{"overflow replaced in one arm only", "information_directed_sampling.go", "out[arm][i] = samples[arm][from]", "if math.IsNaN(out[arm][i]) || math.IsInf(out[arm][i], 0) {\nout[arm][i] = samples[arm][from]\n}"},
+	{"arm that is out takes part", "information_directed_sampling.go", "return x > math.Inf(-1) })", "return true })"},
+	{"arm that is NaN takes part", "information_directed_sampling.go", "return x > math.Inf(-1) })", "return x != math.Inf(-1) })"},
+	{"arm out for one draw", "information_directed_sampling.go", "if slices.ContainsFunc(row, func(x float64) bool { return x > math.Inf(-1) }) {", "if !slices.ContainsFunc(row, func(x float64) bool { return !(x > math.Inf(-1)) }) {"},
+	{"arms that are out from the last", "information_directed_sampling.go", "ruledOut[:slots-len(picks)]", "ruledOut[len(ruledOut)-slots+len(picks):]"},
+	{"arms that are out without a probability", "information_directed_sampling.go", "table[len(picks)][arm] = 1", "table[len(picks)][arm] = 0"},
+	{"probabilities given to the arms before", "information_directed_sampling.go", "table[slot][live[i]] = chance", "table[slot][i] = chance"},
+	{"slot left over without a random number", "information_directed_sampling.go", "rng.uniform() // every slot", "// every slot"},
 	{"least regret ignored once resolved", "information_directed_sampling.go", "single = least", "single = 0"},
 
 	{"weights not rescaled after a pick", "random.go", "cumulative/total > u", "cumulative > u"},
