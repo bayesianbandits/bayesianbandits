@@ -134,7 +134,6 @@ func drawSlate(weights []float64, k int, rng decisions) []int {
 // log time. ahead[a][m] and behind[a][m] are the chances that m of the arms
 // before a, and from a on, have finished.
 func slotProbabilities(weights []float64, k int) [][]float64 {
-	const logStep = 0.25 // relative error 1e-10 up to 16 slots, 1e-6 at 30
 	arms := len(weights)
 	out := newTable(k, arms)
 	copy(out[0], weights)
@@ -163,6 +162,8 @@ func slotProbabilities(weights []float64, k int) [][]float64 {
 	sorted := slices.Clone(weights)
 	slices.Sort(sorted)
 	start, end := math.Log(1e-6), math.Log(40)-logOf(sorted[arms-k])
+	// slot k's curve is about 1/sqrt(k) wide in log time
+	logStep := 1 / math.Sqrt(float64(max(k, 16)))
 	points := int(math.Ceil((end-start)/logStep)) + 1
 	step := (end - start) / float64(points-1)
 

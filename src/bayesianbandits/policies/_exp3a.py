@@ -15,9 +15,6 @@ from .._arm import Arm, ContextType, TokenType
 from .._draw_kind import DrawKind
 from ._base import PolicyDefaultUpdate
 
-#: Log-time trapezoid step for the slot integrals: 1e-10 relative error
-#: at 0.25, 1e-5 at 0.5
-_SLOT_STEP = 0.25
 #: Polynomial-table cells per chunk of contexts, ``(n_arms, n, k, points)``
 _SLOT_CELLS = 2**20
 
@@ -46,8 +43,10 @@ def _draw_slates(
     return slates
 
 
-def _n_points(span: float) -> int:
-    return int(np.ceil(span / _SLOT_STEP)) + 1
+def _n_points(span: float, k: int) -> int:
+    # slot k's curve is about 1 / sqrt(k) wide in log time
+    step = 1 / np.sqrt(max(k, 16))
+    return int(np.ceil(span / step)) + 1
 
 
 def _slot_probabilities(probs: NDArray[np.float64], k: int) -> NDArray[np.float64]:
@@ -81,7 +80,7 @@ def _slot_probabilities(probs: NDArray[np.float64], k: int) -> NDArray[np.float6
         log_p = np.log(probs[:, race])
     span = np.log(40e6) + np.partition(-log_p, k - 1, axis=0)[k - 1]
     order = np.argsort(span)
-    chunk = max(1, _SLOT_CELLS // (n_arms * k * _n_points(span.max())))
+    chunk = max(1, _SLOT_CELLS // (n_arms * k * _n_points(span.max(), k)))
     # (i, j - i) for j = 1..k-1: the anti-diagonals of the (k, k) products
     diag_m, diag_i = np.tril_indices(k)
     diag_m -= diag_i
@@ -89,7 +88,7 @@ def _slot_probabilities(probs: NDArray[np.float64], k: int) -> NDArray[np.float6
     for start in range(0, race.size, chunk):
         sub = order[start : start + chunk]
         ctx = race[sub]
-        n_points = _n_points(span[sub].max())
+        n_points = _n_points(span[sub].max(), k)
         weights = np.full(n_points, 1.0)
         weights[[0, -1]] = 0.5
         log_t = np.log(1e-6) + np.linspace(0.0, 1.0, n_points) * span[sub, None]
