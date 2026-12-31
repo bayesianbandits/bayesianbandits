@@ -277,6 +277,7 @@ def recipes() -> Iterator[Case]:
     # the slot probabilities are hardest to integrate for wide slates
     parameters = {"gamma": 0.0, "eta": 1.0, "samples": 1}
     yield case("exp3a-wide", exp3a, parameters, 16, np.zeros((16, 1)))
+    yield case("exp3a-long", exp3a, parameters, 40, np.zeros((40, 1)))
     # weights that underflow to zero leave fewer arms than slots
     for top_k in (None, 1, 2, 3, 4, 5):
         samples = [[0, 0], [5, 5], [1, 1], [4.75, 4.75], [2, 2]]
