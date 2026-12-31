@@ -166,7 +166,8 @@ def _encode(value: Any, name: str, tensors: Dict[str, np.ndarray[Any, Any]]) -> 
         return {k: _encode(v, f"{name}.{k}", tensors) for k, v in value.items()}
     if isinstance(value, list):
         return [_encode(v, f"{name}.{i}", tensors) for i, v in enumerate(value)]
-    if isinstance(value, np.generic):
+    # .item() would make a nanosecond datetime64 an int
+    if isinstance(value, np.generic) and value.dtype.kind in "biufU":
         value = value.item()
     if isinstance(value, float) and not math.isfinite(value):
         return {_FLOAT: str(value)}

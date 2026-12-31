@@ -1030,6 +1030,8 @@ def test_save_state_rejects_what_a_file_would_change(tmp_path):
     path = tmp_path / "state.safetensors"
     with pytest.raises(TypeError, match=r"arms\.0\.0 is a tuple"):
         save_state(_contextual(tokens=(("a", 1),)), path)
+    with pytest.raises(TypeError, match=r"arms\.0\.0 is a datetime64"):
+        save_state(_contextual(tokens=(np.datetime64(0, "ns"),)), path)
     with pytest.raises(TypeError, match="takes the model itself"):
         save_state(_contextual().state_dict(), path)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="counts has keys that are not strings"):
