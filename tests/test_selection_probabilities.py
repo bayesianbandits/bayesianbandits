@@ -216,6 +216,14 @@ def test_exp3a_second_slot_closed_form() -> None:
     assert p.min() < 1e-6  # the relative check reaches the tail
 
 
+def test_exp3a_long_slate_of_equal_arms() -> None:
+    from bayesianbandits.policies._exp3a import _slot_probabilities
+
+    slots = _slot_probabilities(np.full((100, 1), 0.01), 100)
+
+    assert np.allclose(slots, 0.01, rtol=1e-9, atol=0)
+
+
 def test_exp3a_slots_in_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     from bayesianbandits.policies import _exp3a
 
