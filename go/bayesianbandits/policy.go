@@ -1,27 +1,3 @@
-// Package bayesianbandits pulls from agents that the Python library
-// bayesianbandits trained. The calls are Python's.
-//
-// Python writes its agent with save_state(agent, "agent.safetensors"). The file
-// has the learners and the arms' tokens, and a program gives the rest:
-//
-//	policy := bayesianbandits.NewThompsonSampling()
-//	agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, featurize)
-//	...
-//	articles, err := agent.Pull(readers) // one for each reader
-//	articles, probabilities, err := agent.PullWithProbabilities(readers)
-//	slates, err := agent.PullTopK(readers, 3)
-//
-// Here featurize is an ArmFeaturizer, which makes the features Python's makes.
-// LoadAgent and LoadContextualAgent are for Python's other two agents, and
-// WithReward is for a reward function.
-//
-// Agents and learners never change, so any number of goroutines can share them,
-// except those WithRand made. To take a new file, load it and replace the
-// pointer to the agent. What a pull returns is the caller's to keep and change.
-//
-// Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
-// Policy chooses arms from them. The README has a whole program, and the answers in
-// the repository's conformance folder hold both languages to the same behaviour.
 package bayesianbandits
 
 import (
@@ -31,43 +7,84 @@ import (
 	"math/rand/v2"
 )
 
-// DrawFunc makes size fresh posterior draws for the contexts being decided,
-// samples[arm][context][draw]. The policy is done with them before it asks
-// again, so they can be reused.
+// DrawFunc returns size additional draws for each arm and context in a pull.
+//
+// samples[a][i][j] is draw j for arm a in context i. Use the draws before
+// calling the function again, since the next call can reuse the same memory.
 type DrawFunc func(size int) ([][][]float64, error)
 
-// A Policy chooses arms from posterior draws, samples[arm][context][draw].
-// Agents call it, so most programs only make one of those here. NewThompsonSampling
-// and the like have Python's defaults, With methods return a policy with one
-// setting changed, and loading an agent checks them all. An agent always gives its
-// policy a *rand.Rand, and without an agent nil stands for the numbers of
-// math/rand/v2 itself.
+// Policy determines which arms to pull given draws of the reward for each
+// arm.
 //
-// A policy of your own gets all contexts of a pull in one call, in order, so it
-// can hold something for each of them: give it to the agent with WithPolicy just
-// before the pull. The draws are gone once a method returns, but the agent keeps
-// what it returned, so make new tables each time. Goroutines that share an agent
-// call its policy at the same time.
+// Suppose we've shown one ad thousands of times and another just a handful of
+// times. How often should we serve the second ad to find out if it has a
+// higher click-through rate? The five built-in policies handle this tradeoff
+// differently.
+//
+//   - [ThompsonSampling] is a good place to start.
+//   - [UpperConfidenceBound] lets you favor arms you're less certain about.
+//   - [EpsilonGreedy] explores uniformly at random a fixed fraction of the time.
+//   - [InformationDirectedSampling] is useful when pulling one arm tells you
+//     quite a bit about the others.
+//   - [EXP3A] is useful when the rewards change in ways the learners can't
+//     keep up with.
+//
+// You'll generally want to use the same policy and parameters you used in
+// Python. The defaults are the same, and unless you trained with [EXP3A], you
+// can change the policy independently of the learners. See [Policies] for a
+// comparison.
+//
+// The agent calls SamplesNeeded and Select for you. Loading an agent or
+// pulling an arm returns an error if a built-in policy has an invalid
+// parameter, e.g., a sample count less than 1.
+//
+// If you write your own policy, the agent passes you all the contexts in a
+// pull at once, in order. This lets you vary a parameter by context, as in
+// the example below.
+//
+// The agent keeps the slices you return and can reuse the memory in samples
+// as soon as you return. If you share the agent across goroutines, they can
+// call your policy concurrently.
+//
+// [Policies]: https://bayesianbandits.readthedocs.io/en/latest/math/policies.html
 type Policy interface {
-	// SamplesNeeded is how many draws an agent makes of each arm in a context.
+	// SamplesNeeded returns the number of draws the agent should make per arm
+	// for each context. The pull fails if you ask for fewer than one.
 	SamplesNeeded() int
 
-	// Select returns picks[context][slot]: one arm for each context when topK
-	// is 0, and otherwise a slate of min(topK, arms) different arms, best slot
-	// first. The arms that EpsilonGreedy explores are in random order.
+	// Select returns the indices of the arms to pull for each context.
+	//
+	// samples[a][i][j] is draw j for arm a in context i. Return the indices
+	// for context i in picks[i], best first. When topK is 0, choose one arm
+	// per context. For positive topK, choose that many distinct arms or all
+	// the arms if there are fewer. The built-in policies return an error for
+	// negative topK.
+	//
+	// The agent always supplies rng. If you call a built-in policy directly,
+	// you can pass nil to use the default generator in [math/rand/v2].
 	Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error)
 }
 
-// A ProbabilityPolicy can also say how likely its choices were. All policies here
-// are one, and pulls with probabilities need one. A policy of your own that embeds
-// one of these needs a SelectWithProbabilities of its own too, or in those pulls
-// the embedded policy chooses.
+// ProbabilityPolicy is a [Policy] that also returns the probability of
+// pulling each arm.
+//
+// When you ask for probabilities, the agent calls SelectWithProbabilities in
+// place of Select. All five built-in policies implement ProbabilityPolicy. If
+// yours doesn't, the pull returns an error.
+//
+// If you embed a built-in policy and implement Select, make sure to implement
+// SelectWithProbabilities as well. Otherwise the embedded policy will choose
+// the arms whenever you ask for probabilities.
 type ProbabilityPolicy interface {
 	Policy
 
-	// SelectWithProbabilities also returns the probability each arm had of
-	// each slot, probabilities[context][slot][arm]. Only ThompsonSampling calls
-	// draw, so the others accept nil.
+	// SelectWithProbabilities returns the arm indices as in Select and the
+	// probability of each arm occupying each position.
+	//
+	// probabilities[i][p][a] is the probability of pulling arm a in position
+	// p for context i. You can call draw for additional samples. Of the
+	// built-in policies, only [ThompsonSampling] needs draw, so you can pass
+	// nil for the others.
 	SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error)
 }
 

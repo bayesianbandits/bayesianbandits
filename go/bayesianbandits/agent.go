@@ -10,51 +10,110 @@ import (
 	"slices"
 )
 
-// A Reward turns the posterior draws of every arm in one context into rewards,
-// by changing them in place. draws[i][j] is the expected reward, such as the
-// chance of a click, of arms[i] in draw j. The arms are always in the order of
-// the agent's Tokens.
+// Reward transforms the learners' draws in place before the policy chooses an
+// arm.
 //
-// A Dirichlet classifier's draw is a probability for each class, that of class c
-// in draws[i][j*n+c] with n classes. To leave one number for each draw, write
-// them at the start and shorten the row to those: draws[i] = draws[i][:m].
+// Suppose we're trying to maximize profit and our learner estimates the
+// probability of a sale. With link="logit" in Python, each draw is a
+// probability between 0 and 1. If margin maps each offer to the profit we'd
+// make on a sale, we can pass the following function to
+// [LipschitzContextualAgent.WithReward].
 //
-// A draw covers every arm, so a reward can depend on the others in the same
-// draw. It must not depend on other draws, whose number varies: a pull can call
-// it several times for a context, with different draws. They belong to the pull,
-// so write into its rows, and copy what has to last longer.
+//	func profit(c customer, offers []int, draws [][]float64) error {
+//		for i, offer := range offers {
+//			for j := range draws[i] {
+//				draws[i][j] *= margin[offer]
+//			}
+//		}
+//		return nil
+//	}
 //
-// A reward of -Inf in every draw rules an arm out: ThompsonSampling,
-// UpperConfidenceBound and InformationDirectedSampling choose it only when no
-// other with finite rewards is left, so ask for no more arms than that.
-// EpsilonGreedy and EXP3A explore, so they can still choose it.
+// The agent passes you one context at a time, with the arms in the order
+// returned by Tokens. For each arm, draws[i] contains the draws for arms[i].
+// Replace these in place with one reward per draw. The policy can then
+// compare draws[0][j] with draws[1][j] since they're part of the same draw.
+//
+// A DirichletClassifier with n classes gives you n probabilities per draw,
+// e.g., the probabilities of selling 0, 1 or 2 items. Combine each group of n
+// probabilities into a single reward, writing the rewards to the beginning of
+// draws[i] and shortening the slice accordingly. See [Learner.Classes] and
+// the example below. If you return an error or leave the wrong number of
+// rewards, the pull fails.
+//
+// What if an offer is out of stock? With [ThompsonSampling], setting all its
+// draws to math.Inf(-1) puts it last. If you ask for more arms than you have
+// in stock, though, you can still pull it. Check the result if you're using
+// [EpsilonGreedy] or [EXP3A], since they can sample at random from all the
+// arms.
+//
+// A single pull can call your function several times for the same context
+// with different numbers of draws. Apply the same transformation to each draw
+// and don't retain the slices after you return. If you share the agent across
+// goroutines, they can call your function concurrently.
 type Reward[C any, T comparable] func(context C, arms []T, draws [][]float64) error
 
-// An ArmFeaturizer makes the features of every arm in one context: row i is for
-// arms[i]. The arms are always in the order of the agent's Tokens, so what is
-// the same in every context can be worked out once and kept in that order. The
-// features have to stay as they are until the pull is over.
+// ArmFeaturizer returns a [Row] of features for each arm given a single
+// context.
+//
+// Give the shared learner exactly the features it saw in Python, including
+// any transformations a LearnerPipeline applied to the output of
+// arm_featurizer. Swapping two columns can change which arm you pull without
+// raising an error. See the [LipschitzContextualAgent] example for a
+// featurizer and [Serving from Go] for how to check your features against
+// Python.
+//
+// Return the features for arms[i] in rows[i]. Since the arms are always in
+// [LipschitzContextualAgent.Tokens] order, you can compute the features that
+// don't depend on the context just once. The pull fails if you return an
+// error or the wrong number of rows.
+//
+// Don't modify the rows until the pull returns. If you share the agent across
+// goroutines, they can call your function concurrently.
+//
+// [Serving from Go]: https://bayesianbandits.readthedocs.io/en/latest/howto/go.html
 type ArmFeaturizer[C any, T comparable] func(context C, arms []T) ([]Row, error)
 
-// An Agent chooses among arms that each have their own learner and no context.
-// An agent never changes, so any number of goroutines can share one, except one
-// that WithRand made.
+// Agent chooses an arm without any context.
+//
+// For example, if we're deciding which of two page layouts to show without
+// knowing anything about the visitor, we'd give each layout its own [Learner]
+// and call [Agent.Pull] once per visitor.
+//
+// You can share the agent returned by [LoadAgent] across goroutines unless
+// you supply your own random number generator with [Agent.WithRand].
 type Agent[T comparable] struct {
 	arms       *ContextualAgent[T]
 	posteriors []*posterior
 }
 
-// LoadAgent reads an Agent that Python wrote with save_state(agent, path). The
-// arms' action tokens are read as T, such as float64, int or string, or any if
-// they are mixed, which makes every number a float64. The file does not say
-// which policy Python used, nor its reward functions, so those are given here
-// and to WithReward. It refuses arms whose learners have pipeline steps, which
-// are not in the file either. Errors say which file they are about.
+// LoadAgent loads an [Agent] saved in Python with save_state(agent, path).
+//
+// T is the type of the action tokens, i.e., the values you gave the arms in
+// Python. For example, if you used Arm("grid", ...), T is string.
+//
+//	agent, err := bayesianbandits.LoadAgent[string]("layouts.safetensors", bayesianbandits.NewThompsonSampling())
+//
+// You can also use int or float64 for numeric tokens. If you have several
+// types of tokens, use any, in which case all numbers are float64s.
+//
+// Since the file doesn't include the policy or any reward functions, pass the
+// same policy and parameters you used in Python and set any reward function
+// with [Agent.WithReward].
+//
+// LoadAgent returns an error if any arm uses a LearnerPipeline with
+// transformation steps or its learner can't take a single 1 as input. The
+// file doesn't include the pipeline steps. To reproduce them, use
+// [LoadContextualAgent], apply the steps to a row containing a single 1 and
+// pass the resulting row to [ContextualAgent.Pull].
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
 	return load(path, agentBuilder[T](policy))
 }
 
-// ReadAgent is LoadAgent for a file that is somewhere else, as ReadLearner is.
+// ReadAgent loads an [Agent] from r given the file size in bytes.
+//
+// For example, if you have the file in a byte slice b, pass
+// bytes.NewReader(b) and int64(len(b)). See [LoadAgent] for the other
+// arguments.
 func ReadAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*Agent[T], error) {
 	return read(r, size, agentBuilder[T](policy))
 }
@@ -92,64 +151,98 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 	return &Agent[T]{arms, posteriors}, nil
 }
 
-// Tokens is the arms' action tokens, in the order of a pull's probabilities.
+// Tokens returns a copy of the action tokens in file order. The agent uses
+// this order for both the columns of the probability table and the arms it
+// passes to [Reward].
 func (a *Agent[T]) Tokens() []T { return a.arms.Tokens() }
 
-// Learner is an arm's learner, or nil if no arm has that token.
+// Learner returns a copy of the learner for the arm identified by token, or
+// nil if there's no such arm.
 func (a *Agent[T]) Learner(token T) *Learner { return a.arms.Learner(token) }
 
-// WithPolicy is this agent with another policy, for a single pull say. The agent
-// itself stays as it is, and both share the models. A pull checks the settings.
+// WithPolicy returns a copy of the agent that uses policy to choose arms.
+//
+// Since the copy shares the learners, it's inexpensive to switch policies for
+// a single pull. The pull returns an error if policy is nil or a built-in
+// policy's parameters are out of range.
 func (a *Agent[T]) WithPolicy(policy Policy) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithPolicy(policy)
 	return &next
 }
 
-// WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is. The context that the reward function is given
-// is a row that holds 1.
+// WithReward returns a copy of the agent that applies reward to the draws
+// before the policy chooses an arm.
+//
+// Assign the result back to agent to keep the change. Pass nil to use the
+// draws directly. Since there's no context, reward gets a [Row] containing a
+// single 1.
+//
+// A pull with a DirichletClassifier that has more than one class requires a
+// [Reward] function.
 func (a *Agent[T]) WithReward(reward Reward[Row, T]) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithReward(reward)
 	return &next
 }
 
-// WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls, though not those of Python's seed. It and the agents
-// made from it are for one goroutine at a time together, unlike others. For nil
-// the numbers are Go's own again. What Learner returns does not use it.
+// WithRand returns a copy of the agent that uses rng for sampling. For
+// example, we can fix the seed to reproduce a sequence of pulls in a test.
+//
+//	agent = agent.WithRand(rand.New(rand.NewPCG(1, 2)))
+//
+// The same seed won't reproduce Python's pulls. Since the copy and any agents
+// you derive from it share rng, use them from only one goroutine at a time.
+// Pass nil to use the default generator in [math/rand/v2].
 func (a *Agent[T]) WithRand(rng *rand.Rand) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithRand(rng)
 	return &next
 }
 
-// Pull chooses an arm. Like the other results of an Agent, it is a list of one.
+// Pull returns the chosen arm's action token in a slice of length one, just
+// as [ContextualAgent.Pull] does for a single context.
 func (a *Agent[T]) Pull() ([]T, error) {
 	arms, _, err := single(a.pull(oneArm, false))
 	return arms, err
 }
 
-// PullTopK chooses a slate of k different arms, or of all arms if there are
-// fewer. The best is first, except that EXP3A and an exploring EpsilonGreedy
-// have a random order.
+// PullTopK returns one slate of up to k distinct arms.
+//
+// slates[0] contains the action tokens, best first unless the policy
+// randomizes the order, as [EXP3A] and sometimes [EpsilonGreedy] do. If k
+// exceeds the number of arms, you get all of them. PullTopK returns an error
+// if k is less than 1.
 func (a *Agent[T]) PullTopK(k int) ([][]T, error) {
 	slates, _, err := a.pull(max(k, 0), false)
 	return slates, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had,
-// probabilities[0][arm], in the order of Tokens. ThompsonSampling's is the
-// chance to be picked. The other policies decide from many draws, and theirs is
-// the chance given those.
+// PullWithProbabilities returns the chosen action token as in [Agent.Pull],
+// along with the probability of pulling each arm.
+//
+// probabilities[0][j] is the probability of pulling Tokens()[j]. For example,
+// a layout might get half the traffic even if very few visitors buy anything.
+//
+// Log the chosen arm, its probability, the outcome and any context to
+// estimate how another policy would have performed.
+//
+// The pull requires a [ProbabilityPolicy]. [ThompsonSampling] estimates the
+// probabilities (see [ThompsonSampling.WithPropensitySamples]). The other
+// built-in policies report probabilities given the draws, so with
+// [UpperConfidenceBound] the chosen arm has probability 1.
 func (a *Agent[T]) PullWithProbabilities() ([]T, [][]float64, error) {
 	return single(a.pull(oneArm, true))
 }
 
-// PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[0][place][arm], as
-// PullWithProbabilities does.
+// PullTopKWithProbabilities returns a slate as in [Agent.PullTopK], along
+// with the probability of each arm occupying each position.
+//
+// probabilities[0][p][j] is the probability of pulling Tokens()[j] in
+// position p, counting from 0. This averages over all possible choices for
+// the earlier positions. Since those choices affect which arms are left,
+// multiplying these probabilities won't give you the probability of the
+// slate. See [Agent.PullWithProbabilities].
 func (a *Agent[T]) PullTopKWithProbabilities(k int) ([][]T, [][][]float64, error) {
 	return a.pull(max(k, 0), true)
 }
@@ -162,23 +255,40 @@ func (a *Agent[T]) prepare() (scorer, error) {
 	return func(int, int) []*posterior { return a.posteriors }, nil
 }
 
-// A ContextualAgent chooses among arms that each have their own learner, all
-// given the same contexts. It can be shared as an Agent can.
+// ContextualAgent chooses an arm given a [Row] of features for each context.
+//
+// Each arm has its own [Learner], but all the learners see the same row. For
+// example, we can learn how a visitor's device affects the click-through rate
+// of each ad independently.
+//
+// You can share the agent returned by [LoadContextualAgent] across goroutines
+// unless you supply your own random number generator with
+// [ContextualAgent.WithRand].
 type ContextualAgent[T comparable] struct {
 	chooser[Row, T]
 	learners []*Learner
 }
 
-// LoadContextualAgent reads a ContextualAgent that Python wrote with
-// save_state(agent, path). See LoadAgent for its tokens and policy. Pipeline
-// steps are not in the file: contexts are the rows they make, which have to be
-// the same for every arm.
+// LoadContextualAgent loads a [ContextualAgent] saved in Python with
+// save_state(agent, path).
+//
+// Use the type of the action tokens for T and the same policy and parameters
+// you used in Python. See [LoadAgent].
+//
+// If you used an AgentPipeline or a LearnerPipeline, you'll need to apply the
+// same transformations before calling [ContextualAgent.Pull], since those
+// steps aren't saved. This only works if every arm uses the same
+// transformations.
 func LoadContextualAgent[T comparable](path string, policy Policy) (*ContextualAgent[T], error) {
 	return load(path, contextualBuilder[T](policy))
 }
 
-// ReadContextualAgent is LoadContextualAgent for a file that is somewhere else,
-// as ReadLearner is.
+// ReadContextualAgent loads a [ContextualAgent] from r given the file size in
+// bytes.
+//
+// For example, if you have the file in a byte slice b, pass
+// bytes.NewReader(b) and int64(len(b)). See [LoadContextualAgent] for the
+// other arguments.
 func ReadContextualAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*ContextualAgent[T], error) {
 	return read(r, size, contextualBuilder[T](policy))
 }
@@ -219,10 +329,13 @@ func newContextualAgent[T comparable](file *tensorFile, state, serving json.RawM
 	return &ContextualAgent[T]{c, learners}, nil
 }
 
-// Tokens is the arms' action tokens, in the order of a pull's probabilities.
+// Tokens returns a copy of the action tokens in file order. The agent uses
+// this order for both the columns of the probability table and the arms it
+// passes to [Reward].
 func (a *ContextualAgent[T]) Tokens() []T { return slices.Clone(a.tokens) }
 
-// Learner is an arm's learner, or nil if no arm has that token.
+// Learner returns a copy of the learner for the arm identified by token, or
+// nil if there's no such arm.
 func (a *ContextualAgent[T]) Learner(token T) *Learner {
 	if i := slices.Index(a.tokens, token); i >= 0 {
 		learner := *a.learners[i] // or the caller could change the agent's
@@ -249,57 +362,98 @@ func (a *ContextualAgent[T]) at(contexts []Row) []*posterior {
 	return out
 }
 
-// WithPolicy is this agent with another policy, for a single pull say. The agent
-// itself stays as it is, and both share the models. A pull checks the settings.
+// WithPolicy returns a copy of the agent that uses policy to choose arms.
+//
+// Since the copy shares the learners, it's inexpensive to switch policies for
+// a single pull. The pull returns an error if policy is nil or a built-in
+// policy's parameters are out of range.
 func (a *ContextualAgent[T]) WithPolicy(policy Policy) *ContextualAgent[T] {
 	next := *a
 	next.policy = policy
 	return &next
 }
 
-// WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is.
+// WithReward returns a copy of the agent that applies reward to the draws
+// before the policy chooses an arm.
+//
+// Assign the result back to agent to keep the change. Pass nil to use the
+// draws directly.
+//
+// A pull with a DirichletClassifier that has more than one class requires a
+// [Reward] function.
 func (a *ContextualAgent[T]) WithReward(reward Reward[Row, T]) *ContextualAgent[T] {
 	next := *a
 	next.reward = reward
 	return &next
 }
 
-// WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls, though not those of Python's seed. It and the agents
-// made from it are for one goroutine at a time together, unlike others. For nil
-// the numbers are Go's own again. What Learner returns does not use it.
+// WithRand returns a copy of the agent that uses rng for sampling. For
+// example, we can fix the seed to reproduce a sequence of pulls in a test.
+//
+//	agent = agent.WithRand(rand.New(rand.NewPCG(1, 2)))
+//
+// The same seed won't reproduce Python's pulls. Since the copy and any agents
+// you derive from it share rng, use them from only one goroutine at a time.
+// Pass nil to use the default generator in [math/rand/v2].
 func (a *ContextualAgent[T]) WithRand(rng *rand.Rand) *ContextualAgent[T] {
 	next := *a
 	next.rng = rng
 	return &next
 }
 
-// Pull chooses an arm for each context.
+// Pull chooses one arm per context and returns the action tokens in context
+// order.
+//
+// Each row should contain the features you passed to the learners in Python,
+// in the same order. Pull returns an error if contexts is empty.
+//
+// With [ThompsonSampling], identical contexts within a pull share a draw and
+// get the same arm. The exceptions are GammaRegressor and
+// DirichletClassifier, which draw independently for each row. For independent
+// choices with other learners, call Pull once per context.
 func (a *ContextualAgent[T]) Pull(contexts []Row) ([]T, error) {
 	arms, _, err := single(a.pull(contexts, oneArm, false))
 	return arms, err
 }
 
-// PullTopK chooses a slate of k different arms for each context, or of all arms
-// if there are fewer. The best is first, except that EXP3A and an exploring
-// EpsilonGreedy have a random order.
+// PullTopK returns a slate of up to k distinct arms per context.
+//
+// slates[i] contains the action tokens for contexts[i], best first unless the
+// policy randomizes the order, as [EXP3A] and sometimes [EpsilonGreedy] do.
+// If k exceeds the number of arms, you get all of them. PullTopK returns an
+// error if k is less than 1 or contexts is empty.
 func (a *ContextualAgent[T]) PullTopK(contexts []Row, k int) ([][]T, error) {
 	slates, _, err := a.pull(contexts, max(k, 0), false)
 	return slates, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had,
-// probabilities[context][arm], with arms in the order of Tokens.
-// ThompsonSampling's is the chance to be picked. The other policies decide from
-// many draws, and theirs is the chance given those.
+// PullWithProbabilities returns one action token per context as in
+// [ContextualAgent.Pull], along with the probability of pulling each arm.
+//
+// probabilities[i][j] is the probability of pulling Tokens()[j] for
+// contexts[i]. For example, an ad can have a high probability of being shown
+// even with a low click-through rate.
+//
+// Log the chosen arm, its probability, the outcome and any context to
+// estimate how another policy would have performed.
+//
+// The pull requires a [ProbabilityPolicy]. [ThompsonSampling] estimates the
+// probabilities (see [ThompsonSampling.WithPropensitySamples]). The other
+// built-in policies report probabilities given the draws, so with
+// [UpperConfidenceBound] the chosen arm has probability 1.
 func (a *ContextualAgent[T]) PullWithProbabilities(contexts []Row) ([]T, [][]float64, error) {
 	return single(a.pull(contexts, oneArm, true))
 }
 
-// PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[context][place][arm], as
-// PullWithProbabilities does.
+// PullTopKWithProbabilities returns a slate per context as in
+// [ContextualAgent.PullTopK], along with the probability of each arm
+// occupying each position.
+//
+// probabilities[i][p][j] is the probability of pulling Tokens()[j] in
+// position p for contexts[i], counting from 0. This averages over all
+// possible choices for the earlier positions. Since those choices affect
+// which arms are left, multiplying these probabilities won't give you the
+// probability of the slate. See [ContextualAgent.PullWithProbabilities].
 func (a *ContextualAgent[T]) PullTopKWithProbabilities(contexts []Row, k int) ([][]T, [][][]float64, error) {
 	return a.pull(contexts, max(k, 0), true)
 }
@@ -312,25 +466,43 @@ func (a *ContextualAgent[T]) prepare(contexts []Row) (scorer, error) {
 	return func(first, last int) []*posterior { return a.at(contexts[first:last]) }, a.check(contexts)
 }
 
-// A LipschitzContextualAgent chooses among arms that share one learner, which
-// tells them apart by the features its ArmFeaturizer makes. A context can be of
-// any type C that the featurizer understands. It can be shared as an Agent can.
+// LipschitzContextualAgent chooses an arm given a context and a single
+// [Learner] shared across arms.
+//
+// For example, suppose our arms are prices. If we include the price in the
+// features we pass to the learner, a sale at one price can tell us something
+// about the probability of a sale at another.
+//
+// C can be any type you use to represent a context, and T is the type of the
+// action tokens. You supply an [ArmFeaturizer] to turn a context and the
+// tokens into a row of features per arm.
+//
+// You can share the agent returned by [LoadLipschitzContextualAgent] across
+// goroutines unless you supply your own random number generator with
+// [LipschitzContextualAgent.WithRand].
 type LipschitzContextualAgent[C any, T comparable] struct {
 	chooser[C, T]
 	learner   *Learner
 	featurize ArmFeaturizer[C, T]
 }
 
-// LoadLipschitzContextualAgent reads a LipschitzContextualAgent that Python
-// wrote with save_state(agent, path). See LoadAgent for its tokens and policy.
-// Its arm featurizer is not in the file, so that is given here too. Nor are
-// pipeline steps, which have to be part of it.
+// LoadLipschitzContextualAgent loads a [LipschitzContextualAgent] saved in
+// Python with save_state(agent, path).
+//
+// Use the same policy and parameters you used in Python (see [LoadAgent]).
+// Since the file includes neither arm_featurizer nor the steps of a
+// LearnerPipeline, featurize needs to reproduce both. Passing nil for
+// featurize returns an error.
 func LoadLipschitzContextualAgent[C any, T comparable](path string, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
 	return load(path, lipschitzBuilder(policy, featurize))
 }
 
-// ReadLipschitzContextualAgent is LoadLipschitzContextualAgent for a file that
-// is somewhere else, as ReadLearner is.
+// ReadLipschitzContextualAgent loads a [LipschitzContextualAgent] from r
+// given the file size in bytes.
+//
+// For example, if you have the file in a byte slice b, pass
+// bytes.NewReader(b) and int64(len(b)). See [LoadLipschitzContextualAgent]
+// for the other arguments.
 func ReadLipschitzContextualAgent[C any, T comparable](r io.ReaderAt, size int64, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
 	return read(r, size, lipschitzBuilder(policy, featurize))
 }
@@ -367,66 +539,112 @@ func newLipschitzContextualAgent[C any, T comparable](file *tensorFile, state, s
 	return &LipschitzContextualAgent[C, T]{c, learner, featurize}, nil
 }
 
-// Tokens is the arms' action tokens, in the order of a pull's probabilities.
+// Tokens returns a copy of the action tokens in file order. The agent uses
+// this order for both the columns of the probability table and the arms it
+// passes to [ArmFeaturizer] and [Reward].
 func (a *LipschitzContextualAgent[C, T]) Tokens() []T { return slices.Clone(a.tokens) }
 
-// Learner is the learner the arms share.
+// Learner returns a copy of the learner shared by all the arms.
 func (a *LipschitzContextualAgent[C, T]) Learner() *Learner {
 	learner := *a.learner
 	return &learner
 }
 
-// WithPolicy is this agent with another policy, for a single pull say. The agent
-// itself stays as it is, and both share the models. A pull checks the settings.
+// WithPolicy returns a copy of the agent that uses policy to choose arms.
+//
+// Since the copy shares the learner, it's inexpensive to switch policies for
+// a single pull. The pull returns an error if policy is nil or a built-in
+// policy's parameters are out of range.
 func (a *LipschitzContextualAgent[C, T]) WithPolicy(policy Policy) *LipschitzContextualAgent[C, T] {
 	next := *a
 	next.policy = policy
 	return &next
 }
 
-// WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is.
+// WithReward returns a copy of the agent that applies reward to the draws
+// before the policy chooses an arm.
+//
+// Assign the result back to agent to keep the change. Pass nil to use the
+// draws directly.
+//
+// A pull with a DirichletClassifier that has more than one class requires a
+// [Reward] function.
 func (a *LipschitzContextualAgent[C, T]) WithReward(reward Reward[C, T]) *LipschitzContextualAgent[C, T] {
 	next := *a
 	next.reward = reward
 	return &next
 }
 
-// WithRand is this agent with its own source of random numbers, so that a test
-// can repeat its pulls, though not those of Python's seed. It and the agents
-// made from it are for one goroutine at a time together, unlike others. For nil
-// the numbers are Go's own again. What Learner returns does not use it.
+// WithRand returns a copy of the agent that uses rng for sampling. For
+// example, we can fix the seed to reproduce a sequence of pulls in a test.
+//
+//	agent = agent.WithRand(rand.New(rand.NewPCG(1, 2)))
+//
+// The same seed won't reproduce Python's pulls. Since the copy and any agents
+// you derive from it share rng, use them from only one goroutine at a time.
+// Pass nil to use the default generator in [math/rand/v2].
 func (a *LipschitzContextualAgent[C, T]) WithRand(rng *rand.Rand) *LipschitzContextualAgent[C, T] {
 	next := *a
 	next.rng = rng
 	return &next
 }
 
-// Pull chooses an arm for each context.
+// Pull chooses one arm per context and returns the action tokens in context
+// order.
+//
+// The agent calls your [ArmFeaturizer] once per context to get the features
+// for each arm. Pull returns an error if contexts is empty.
+//
+// With [ThompsonSampling], identical contexts within a pull share a draw and
+// get the same arm. The exceptions are GammaRegressor and
+// DirichletClassifier, which draw independently for each row. For independent
+// choices with other learners, call Pull once per context.
 func (a *LipschitzContextualAgent[C, T]) Pull(contexts []C) ([]T, error) {
 	arms, _, err := single(a.pull(contexts, oneArm, false))
 	return arms, err
 }
 
-// PullTopK chooses a slate of k different arms for each context, or of all arms
-// if there are fewer. The best is first, except that EXP3A and an exploring
-// EpsilonGreedy have a random order.
+// PullTopK returns a slate of up to k distinct arms per context.
+//
+// slates[i] contains the action tokens for contexts[i], best first unless the
+// policy randomizes the order, as [EXP3A] and sometimes [EpsilonGreedy] do.
+// If k exceeds the number of arms, you get all of them. PullTopK returns an
+// error if k is less than 1 or contexts is empty.
 func (a *LipschitzContextualAgent[C, T]) PullTopK(contexts []C, k int) ([][]T, error) {
 	slates, _, err := a.pull(contexts, max(k, 0), false)
 	return slates, err
 }
 
-// PullWithProbabilities also returns the probability that each arm had,
-// probabilities[context][arm], with arms in the order of Tokens.
-// ThompsonSampling's is the chance to be picked. The other policies decide from
-// many draws, and theirs is the chance given those.
+// PullWithProbabilities returns one action token per context as in
+// [LipschitzContextualAgent.Pull], along with the probability of pulling each
+// arm.
+//
+// probabilities[i][j] is the probability of pulling Tokens()[j] for
+// contexts[i]. In the pricing example this tells us how likely we were to
+// quote a price, whereas the learner estimates the probability of a sale at
+// that price.
+//
+// Log the chosen arm, its probability, the outcome and any context to
+// estimate how another policy would have performed.
+//
+// The pull requires a [ProbabilityPolicy]. [ThompsonSampling] estimates the
+// probabilities (see [ThompsonSampling.WithPropensitySamples]). The other
+// built-in policies report probabilities given the draws, so with
+// [UpperConfidenceBound] the chosen arm has probability 1.
 func (a *LipschitzContextualAgent[C, T]) PullWithProbabilities(contexts []C) ([]T, [][]float64, error) {
 	return single(a.pull(contexts, oneArm, true))
 }
 
-// PullTopKWithProbabilities also returns the probability that each arm had of
-// each place in the slate, probabilities[context][place][arm], as
-// PullWithProbabilities does.
+// PullTopKWithProbabilities returns a slate per context as in
+// [LipschitzContextualAgent.PullTopK], along with the probability of each arm
+// occupying each position.
+//
+// probabilities[i][p][j] is the probability of pulling Tokens()[j] in
+// position p for contexts[i], counting from 0. This averages over all
+// possible choices for the earlier positions. Since those choices affect
+// which arms are left, multiplying these probabilities won't give you the
+// probability of the slate. See
+// [LipschitzContextualAgent.PullWithProbabilities].
 func (a *LipschitzContextualAgent[C, T]) PullTopKWithProbabilities(contexts []C, k int) ([][]T, [][][]float64, error) {
 	return a.pull(contexts, max(k, 0), true)
 }

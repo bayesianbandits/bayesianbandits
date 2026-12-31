@@ -11,4 +11,5 @@ Task-oriented guides with code snippets for common operations.
    reward-functions
    delayed-rewards
    production
+   go
    sparse

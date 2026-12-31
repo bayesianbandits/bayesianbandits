@@ -10,18 +10,43 @@ import (
 	"os"
 )
 
-// A Row is a row of X, the matrix that Python's learner is given, after any
-// pipeline steps. Values[i] is in column Features[i], counted from 0, and
-// columns not listed are zero: for a row of zeros, Features is empty but not
-// nil. One listed twice adds up. With Features nil, Values holds every column.
-// Many rows take less time when they list features in one order.
+// Row holds the features for a single prediction.
+//
+// Use the same values in the same order as in Python. If you used a pipeline,
+// these are the values after the last transformation. For example, for a
+// learner with three features you might pass
+//
+//	Row{Values: []float64{1, 0, 0.5}}
+//
+// What if we have thousands of features and almost all of them are zero? We
+// can specify just the nonzero values and their column indices. The following
+// row has a 1 in column 0, a 0.5 in column 70,000 and zeros everywhere else.
+//
+//	Row{Features: []int{0, 70_000}, Values: []float64{1, 0.5}}
+//
+// If Features is nil, you'll get an error for a row with the wrong number of
+// values. If you supply Features and forget a column, it will be 0 and you
+// won't get an error. To specify a row of all zeros, use an empty, non-nil
+// Features slice.
+//
+// Features and Values must have the same length when Features is non-nil. If
+// you list a column more than once, its values are added together. Pulls are
+// faster if you list the features in the same order for each row.
 type Row struct {
 	Features []int
 	Values   []float64
 }
 
-// A Learner is a model Python trained, ready to draw from. It never changes, so
-// any number of goroutines can share one, except one that WithRand made.
+// Learner estimates the expected outcome of pulling an arm given a row of
+// features.
+//
+// Usually you'll let the agent choose an arm. If you're interested in the
+// click-through rate of a particular ad, for example, you can use
+// [Learner.Sample] to see both the estimate and how uncertain you are about
+// it.
+//
+// You can share a learner across goroutines unless you supply your own random
+// number generator with [Learner.WithRand].
 type Learner struct {
 	model   model
 	classes []any
@@ -29,9 +54,11 @@ type Learner struct {
 	rng     *rand.Rand
 }
 
-// WithRand is this learner with its own source of random numbers, so that a test
-// can repeat its draws. It is for one goroutine at a time, unlike others. For
-// nil the numbers are Go's own again.
+// WithRand returns a copy of the learner that uses rng for sampling.
+//
+// You can use a fixed seed to reproduce a sequence of draws in a test. Only
+// one goroutine at a time can use the copy. Pass nil to go back to the
+// default generator in [math/rand/v2].
 func (l *Learner) WithRand(rng *rand.Rand) *Learner {
 	next := *l
 	next.rng = rng
@@ -64,17 +91,27 @@ type law interface {
 	cost(size int) int
 }
 
-// LoadLearner reads a model that Python wrote with save_state(learner, path).
-// It reads only the arrays that drawing needs, and refuses a learner whose
-// Python class draws in its own way. Pipeline steps are not in the file: Sample
-// takes the rows they make.
+// LoadLearner loads a single [Learner] saved in Python with
+// save_state(learner, path).
+//
+// If you saved an agent, load it with [LoadAgent], [LoadContextualAgent] or
+// [LoadLipschitzContextualAgent] and call its Learner method.
+//
+// Since the file doesn't include the steps of a LearnerPipeline, pass the
+// transformed rows to [Learner.Sample]. LoadLearner returns an error if your
+// Python class implements its own sampling method that Go can't reproduce.
 func LoadLearner(path string) (*Learner, error) {
 	return load(path, newLearner)
 }
 
-// ReadLearner is LoadLearner for a file of size bytes that is somewhere else,
-// such as in memory: ReadLearner(bytes.NewReader(b), int64(len(b))). It has read
-// all it needs when it returns.
+// ReadLearner loads a [Learner] from r given the file size in bytes.
+//
+// For example, if you have the file in a byte slice b, you can call
+//
+//	learner, err := bayesianbandits.ReadLearner(bytes.NewReader(b), int64(len(b)))
+//
+// The learner doesn't use r after ReadLearner returns. See [LoadLearner] for
+// what to save in Python.
 func ReadLearner(r io.ReaderAt, size int64) (*Learner, error) {
 	return read(r, size, newLearner)
 }
@@ -165,17 +202,33 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 	return out, nil
 }
 
-// Classes is a Dirichlet classifier's labels, in the order of a draw's
-// probabilities, each a string, a float64, a bool or nil. There are none for the
-// other models.
+// Classes returns the class labels of a DirichletClassifier in the order
+// their probabilities appear in each draw.
+//
+// For example, if the labels are "no" and "yes", the second probability in
+// each draw is the probability of "yes". A label can be a string, float64,
+// bool or nil. Classes returns nil for all other learners.
 func (l *Learner) Classes() []any {
 	return append([]any(nil), l.classes...)
 }
 
-// Sample makes size draws of every row's expected reward, out[draw][row], so
-// those of a logit model are chances between 0 and 1. A linear model draws its
-// weights once for all the rows. A Dirichlet classifier's draw is a probability
-// for each class: that of class c is out[draw][row*n+c] with n classes.
+// Sample returns size draws from the learner's distribution for each row.
+//
+// For most learners, out[d][i] is draw d for rows[i]. With link="logit" in
+// Python, for example, each draw is a probability between 0 and 1. The more
+// the draws vary for a given row, the less certain we are about that
+// probability.
+//
+// The rows in out[d] are sampled together so you can compare them, except for
+// GammaRegressor and DirichletClassifier, which sample each row
+// independently.
+//
+// For a DirichletClassifier with n classes, out[d][i*n+c] is the probability
+// of class c for rows[i] in draw d. See [Learner.Classes] for the order of
+// the classes.
+//
+// Sample returns an error if size is less than 1, rows is empty or any [Row]
+// is invalid.
 func (l *Learner) Sample(rows []Row, size int) ([][]float64, error) {
 	if size < 1 {
 		return nil, fmt.Errorf("bayesianbandits: size must be positive, got %d", size)

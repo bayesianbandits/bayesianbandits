@@ -7,23 +7,35 @@ import (
 	"slices"
 )
 
-// InformationDirectedSampling plays the mixture of at most two arms with the
-// smallest information ratio: expected regret squared over what playing would
-// reveal about which arm is best. The draws must be joint across arms.
+// InformationDirectedSampling weighs the reward we expect to forgo by pulling
+// an arm against what we'd learn about which arm is best.
 //
-// It decides as if arms with a reward of -Inf or NaN in every draw were not
-// there. They only fill the places of a slate that are left over. Any other
-// infinite reward or NaN is taken for an overflow, and that draw is replaced by
-// another one.
+// Suppose we're using a [LipschitzContextualAgent] to set prices. Since all
+// the prices share a learner, trying one price can tell us quite a bit about
+// how the others would perform. It might be worth forgoing some revenue to
+// find out.
+//
+// If every draw for an arm is -Inf or NaN, the policy only pulls it once it's
+// run out of other arms. Among the remaining arms, it treats any infinite
+// value or NaN as an overflow and replaces that draw for all arms with a
+// randomly chosen finite draw. If there isn't one, it treats all the
+// remaining arms as tied.
+//
+// See [NewInformationDirectedSampling] for the defaults and [Policies] for a
+// comparison with the other policies.
+//
+// [Policies]: https://bayesianbandits.readthedocs.io/en/latest/math/policies.html
 type InformationDirectedSampling struct{ samples int }
 
-// NewInformationDirectedSampling makes the policy with 1000 samples.
+// NewInformationDirectedSampling returns an [InformationDirectedSampling]
+// policy that uses 1,000 draws per arm.
 func NewInformationDirectedSampling() InformationDirectedSampling {
 	return InformationDirectedSampling{samples: 1000}
 }
 
-// WithSamples returns the policy with regret and information estimated from
-// another number of joint draws.
+// WithSamples returns a copy of the policy with the given number of draws per
+// arm. Using fewer draws speeds up a pull but gives you less precise
+// estimates of the cost and benefit of exploring.
 func (p InformationDirectedSampling) WithSamples(samples int) InformationDirectedSampling {
 	p.samples = samples
 	return p
@@ -33,16 +45,23 @@ func (p InformationDirectedSampling) check() error {
 	return checkCount("InformationDirectedSampling", "samples", p.samples)
 }
 
+// SamplesNeeded tells the agent how many draws to make per arm for each
+// context.
 func (p InformationDirectedSampling) SamplesNeeded() int { return p.samples }
 
+// Select returns the indices of the chosen arms in the order the policy pulls
+// them. For each position the policy can randomize between two of the
+// remaining arms.
 func (p InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
-// SelectWithProbabilities sums each slot's probabilities over every way the
-// slots before it could have been filled. A draw that overflowed is replaced by
-// a random other one first, and they are given that replacement.
+// SelectWithProbabilities returns the arm indices and the probability of each
+// arm occupying each position.
+//
+// For example, the probability the agent reports for the second position
+// accounts for every arm that could have come first.
 func (p InformationDirectedSampling) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }
