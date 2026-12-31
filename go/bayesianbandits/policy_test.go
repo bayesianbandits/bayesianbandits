@@ -33,7 +33,7 @@ func normalDraws(arms, size int, rng *rand.Rand) [][]float64 {
 // sharing it, and compares how often arms were picked to what it reported.
 func TestPicksFollowProbabilities(t *testing.T) {
 	const workers, rounds = 4, 20_000
-	policies := map[string]Policy{
+	policies := map[string]ProbabilityPolicy{
 		"thompson":        ThompsonSampling{workers * rounds},
 		"epsilon-greedy":  EpsilonGreedy{0.4, 20},
 		"exp3a":           EXP3A{0.1, 1, 20},
@@ -112,7 +112,7 @@ func TestPicksFollowProbabilities(t *testing.T) {
 // TestOnePlace has slates of one arm, which are the arm that is picked alone.
 func TestOnePlace(t *testing.T) {
 	samples := alone([][]float64{{3, 1, 2, 0}, {2, 3, 0, 1}, {0, 2, 3, 1}, {1, 0, 1, 3}})
-	for name, policy := range map[string]Policy{
+	for name, policy := range map[string]ProbabilityPolicy{
 		"ThompsonSampling":            ThompsonSampling{10},
 		"UpperConfidenceBound":        UpperConfidenceBound{0.7, 4},
 		"EpsilonGreedy":               EpsilonGreedy{0.5, 4},
@@ -159,7 +159,7 @@ func TestContexts(t *testing.T) {
 		}
 		return out
 	}
-	for name, policy := range map[string]Policy{
+	for name, policy := range map[string]ProbabilityPolicy{
 		"ThompsonSampling":            ThompsonSampling{50},
 		"UpperConfidenceBound":        UpperConfidenceBound{0.7, 9},
 		"EpsilonGreedy":               EpsilonGreedy{0.5, 9},
@@ -359,7 +359,7 @@ func TestQuantileOfInfiniteDraws(t *testing.T) {
 // TestNilIsGosOwnRandomness gives every policy nil for its random numbers.
 func TestNilIsGosOwnRandomness(t *testing.T) {
 	samples := normalContexts(6, 20, rand.New(rand.NewPCG(1, 1)))
-	for _, policy := range []Policy{
+	for _, policy := range []ProbabilityPolicy{
 		ThompsonSampling{10}, UpperConfidenceBound{0.7, 20}, EpsilonGreedy{0.9, 20},
 		EXP3A{0.5, 1, 20}, InformationDirectedSampling{20},
 	} {
@@ -401,7 +401,7 @@ func TestDefaults(t *testing.T) {
 
 func TestBadInput(t *testing.T) {
 	nan := math.NaN()
-	for says, policy := range map[string]Policy{
+	for says, policy := range map[string]ProbabilityPolicy{
 		"ThompsonSampling: propensity samples must be positive, got 0 (NewThompsonSampling has a default)":             ThompsonSampling{},
 		"UpperConfidenceBound: alpha must be in [0, 1], got 1.5":                                                       UpperConfidenceBound{1.5, 10},
 		"UpperConfidenceBound: alpha must be in [0, 1], got NaN":                                                       UpperConfidenceBound{nan, 10},
@@ -435,7 +435,7 @@ func TestBadInput(t *testing.T) {
 	exp3a := EXP3A{0, 1, 2}
 	two := alone([][]float64{{1}, {2}})
 	for name, c := range map[string]struct {
-		policy  Policy
+		policy  ProbabilityPolicy
 		samples [][][]float64
 		topK    int
 		draw    DrawFunc
@@ -468,7 +468,7 @@ func TestBadInput(t *testing.T) {
 func BenchmarkPolicies(b *testing.B) {
 	policies := []struct {
 		name   string
-		policy Policy
+		policy ProbabilityPolicy
 	}{
 		{"thompson", ThompsonSampling{10_000}},
 		{"ucb", UpperConfidenceBound{0.68, 1000}},

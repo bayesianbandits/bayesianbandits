@@ -43,13 +43,11 @@ type DrawFunc func(size int) ([][][]float64, error)
 // policy a *rand.Rand, and without an agent nil stands for the numbers of
 // math/rand/v2 itself.
 //
-// An agent can hand over the contexts of a pull a few at a time, one call after
-// another. The draws are gone once a method returns, but the agent keeps what it
-// returned, so make new tables each time. Goroutines that share an agent call its
-// policy at the same time.
-//
-// A policy of your own needs both Select methods, also if it embeds one of
-// these: otherwise the probabilities are those of the embedded policy's choices.
+// A policy of your own gets all contexts of a pull in one call, in order, so it
+// can hold something for each of them: give it to the agent with WithPolicy just
+// before the pull. The draws are gone once a method returns, but the agent keeps
+// what it returned, so make new tables each time. Goroutines that share an agent
+// call its policy at the same time.
 type Policy interface {
 	// SamplesNeeded is how many draws an agent makes of each arm in a context.
 	SamplesNeeded() int
@@ -58,11 +56,40 @@ type Policy interface {
 	// is 0, and otherwise a slate of min(topK, arms) different arms, best slot
 	// first. The arms that EpsilonGreedy explores are in random order.
 	Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error)
+}
+
+// A ProbabilityPolicy can also say how likely its choices were. All policies here
+// are one, and pulls with probabilities need one. A policy of your own that embeds
+// one of these needs a SelectWithProbabilities of its own too, or in those pulls
+// the embedded policy chooses.
+type ProbabilityPolicy interface {
+	Policy
 
 	// SelectWithProbabilities also returns the probability each arm had of
 	// each slot, probabilities[context][slot][arm]. Only ThompsonSampling calls
 	// draw, so the others accept nil.
 	SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error)
+}
+
+// builtIn tells whether a policy is one of those here. One that embeds them has
+// their methods, so it takes the types to tell.
+func builtIn(policy Policy) bool {
+	switch policy.(type) {
+	case ThompsonSampling, EpsilonGreedy, UpperConfidenceBound, EXP3A, InformationDirectedSampling,
+		*ThompsonSampling, *EpsilonGreedy, *UpperConfidenceBound, *EXP3A, *InformationDirectedSampling:
+		return true
+	}
+	return false
+}
+
+func checkPolicy(policy Policy) error {
+	if policy == nil {
+		return errors.New("no policy given")
+	}
+	if builtIn(policy) {
+		return policy.(interface{ check() error }).check()
+	}
+	return nil
 }
 
 // drawCells caps the rewards held at once if they can be split: 512 KiB. Many

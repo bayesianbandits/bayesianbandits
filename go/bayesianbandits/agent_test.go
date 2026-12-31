@@ -316,23 +316,23 @@ func (l loaded) call(rng *rand.Rand, k int, probabilities bool) (slates [][]any,
 
 // replayed makes a policy take its choices from a case.
 type replayed struct {
-	Policy
+	ProbabilityPolicy
 	left *replay
 }
 
 func (p replayed) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
-	if d, ok := p.Policy.(decider); ok {
+	if d, ok := p.ProbabilityPolicy.(decider); ok {
 		picks, _, err := decideEach(d, samples, topK, p.left, false)
 		return picks, err
 	}
-	return p.Policy.Select(samples, rng, topK)
+	return p.ProbabilityPolicy.Select(samples, rng, topK)
 }
 
 func (p replayed) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
-	if d, ok := p.Policy.(decider); ok {
+	if d, ok := p.ProbabilityPolicy.(decider); ok {
 		return decideEach(d, samples, topK, p.left, true)
 	}
-	return p.Policy.SelectWithProbabilities(samples, rng, draw, topK)
+	return p.ProbabilityPolicy.SelectWithProbabilities(samples, rng, draw, topK)
 }
 
 // watch keeps the rewards it is given, arm by arm.
@@ -797,11 +797,11 @@ func TestGroupsFollowTheCost(t *testing.T) {
 }
 
 // padding is a policy that appends to a context's draws.
-type padding struct{ Policy }
+type padding struct{ ProbabilityPolicy }
 
 func (p padding) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	pad(samples)
-	return p.Policy.SelectWithProbabilities(samples, rng, func(size int) ([][][]float64, error) {
+	return p.ProbabilityPolicy.SelectWithProbabilities(samples, rng, func(size int) ([][][]float64, error) {
 		more, err := draw(size)
 		pad(more)
 		return more, err
@@ -859,7 +859,7 @@ func TestSlicesEndWithTheirDraws(t *testing.T) {
 			arms, table, err := between(learner, 2, policy).WithRand(rand.New(rand.NewPCG(seed, 4))).PullWithProbabilities(contexts)
 			return fmt.Sprint(arms, table, err)
 		}
-		if seeded(padding{ThompsonSampling{20}}) != seeded(ThompsonSampling{20}) {
+		if seeded(padding{ThompsonSampling{20}}) != seeded(whole{ThompsonSampling{20}}) {
 			t.Error("a policy that appends to its draws changed the answers")
 		}
 	}
@@ -1174,9 +1174,11 @@ func TestBadPulls(t *testing.T) {
 			_, err := byGroup.Pull([]Row{narrow, narrow})
 			return err
 		}, "needs WithReward"},
-		"policy that fails":       {pull(with(func(a *agent) { a.policy = &refusing{UpperConfidenceBound{0.7, 40_000}, 0, broken} }), 3), "no such reader"},
-		"policy that fails later": {pull(with(func(a *agent) { a.policy = &refusing{UpperConfidenceBound{0.7, 40_000}, 2, broken} }), 3), "no such reader"},
-		"empty slate":             {func() error { _, err := shared.WithReward(never(t)).PullTopK(given(1), 0); return err }, "at least 1"},
+		"policy that fails":                {pull(shared.WithPolicy(refusing{policy, broken}), 3), "no such reader"},
+		"no policy":                        {pull(shared.WithPolicy(nil), 1), "bayesianbandits: no policy given"},
+		"bare policy":                      {pull(shared.WithPolicy(EpsilonGreedy{}), 1), "bayesianbandits: EpsilonGreedy: samples must be positive, got 0 (NewEpsilonGreedy has a default)"},
+		"policy that has no probabilities": {both(shared.WithReward(never(t)).WithPolicy(struct{ Policy }{policy}), 1), "no probabilities, since struct { bayesianbandits.Policy } has no SelectWithProbabilities"},
+		"empty slate":                      {func() error { _, err := shared.WithReward(never(t)).PullTopK(given(1), 0); return err }, "at least 1"},
 		"negative slate": {func() error {
 			_, _, err := shared.WithReward(never(t)).PullTopKWithProbabilities(given(1), oneArm)
 			return err
@@ -1246,18 +1248,88 @@ func TestBadPulls(t *testing.T) {
 	}
 }
 
-// refusing is a policy that stops with an error after some calls.
+// refusing is a policy that stops with an error.
 type refusing struct {
-	UpperConfidenceBound
-	left int
-	err  error
+	ThompsonSampling
+	err error
 }
 
-func (p *refusing) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
-	if p.left--; p.left < 0 {
-		return nil, p.err
+func (p refusing) Select([][][]float64, *rand.Rand, int) ([][]int, error) { return nil, p.err }
+
+// whole is a policy of the caller's, and so has a pull in one piece.
+type whole struct{ ProbabilityPolicy }
+
+// mine is one that embeds a policy of this package, and so has its methods.
+type mine struct {
+	UpperConfidenceBound
+	t        *testing.T
+	contexts int
+}
+
+func (p mine) Select(samples [][][]float64, _ *rand.Rand, _ int) ([][]int, error) {
+	if len(samples[0]) != p.contexts {
+		p.t.Errorf("%d contexts in a call, want all %d", len(samples[0]), p.contexts)
 	}
-	return p.UpperConfidenceBound.Select(samples, rng, topK)
+	picks := make([][]int, len(samples[0]))
+	for i, draws := range samples[0] {
+		if draws[0] != float64(i) {
+			p.t.Fatalf("context %v in the place of %d", draws[0], i)
+		}
+		picks[i] = []int{i % len(samples)}
+	}
+	return picks, nil
+}
+
+func (p mine) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+	picks, err := p.Select(samples, rng, topK)
+	chances := make([][][]float64, len(picks))
+	for i := range chances {
+		chances[i] = newTable(1, len(samples))
+	}
+	return picks, chances, err
+}
+
+// TestOwnPolicyHasTheWholePull has more draws than contexts go together for. The
+// order of the random numbers tells whether a pointer's contexts take turns too.
+func TestOwnPolicyHasTheWholePull(t *testing.T) {
+	_, learner := findCase(t, "draws-normal-unfitted-few")
+	contexts := make([][]Row, 200)
+	for i := range contexts {
+		contexts[i] = []Row{{Values: []float64{1, 0, 0, 2}}, {Values: []float64{0, 2, 1, 0}}}
+	}
+	policy := mine{UpperConfidenceBound{7, 1000}, t, len(contexts)} // its own Select has no use for the 7
+	if _, err := LoadAgent[any](modelPath("agent-gamma.safetensors"), policy); err != nil {
+		t.Error(err)
+	}
+	calls := 0
+	agent := between(learner, 2, ThompsonSampling{10}).WithReward(func(_ []Row, _ []int, draws [][]float64) error {
+		draws[0][0] = float64(calls)
+		calls++
+		return nil
+	}).WithPolicy(policy)
+	for _, pull := range []func() ([]int, error){
+		func() ([]int, error) { return agent.Pull(contexts) },
+		func() ([]int, error) { arms, _, err := agent.PullWithProbabilities(contexts); return arms, err },
+	} {
+		calls = 0
+		arms, err := pull()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, arm := range arms {
+			if arm != i%2 {
+				t.Fatalf("arm %d in context %d", arm, i)
+			}
+		}
+	}
+	seeded := func(policy Policy) string {
+		arms, table, err := between(learner, 2, policy).WithRand(rand.New(rand.NewPCG(1, 2))).PullWithProbabilities(contexts)
+		return fmt.Sprint(arms, table, err)
+	}
+	thompson, greedy := ThompsonSampling{1000}, EpsilonGreedy{0.5, 1000}
+	if seeded(&thompson) != seeded(thompson) || seeded(&greedy) != seeded(greedy) || seeded(whole{greedy}) == seeded(greedy) {
+		t.Error("a pointer to a policy of this package is taken for one of the caller's")
+	}
 }
 
 // noDraws asks for no draws.
@@ -1320,6 +1392,7 @@ func TestSettings(t *testing.T) {
 }
 
 type settable[A any] interface {
+	WithPolicy(Policy) A
 	WithReward(Reward[Row, any]) A
 	WithRand(*rand.Rand) A
 	Tokens() []any
@@ -1354,6 +1427,12 @@ func checkSettings[A settable[A]](t *testing.T, agent A, inside func(A) *chooser
 	}
 	if calls != 3 {
 		t.Errorf("%d calls of the reward for 3 pulls", calls)
+	}
+	if got, err := pull(first.WithPolicy(fixed{picks: [][]int{{0}}})); err != nil || got[0] != tokens[0] || calls != 4 {
+		t.Errorf("with another policy: %v, %v after %d rewards, want %v after 4", got, err, calls, tokens[0])
+	}
+	if got, err := pull(first); err != nil || got[0] != tokens[1] {
+		t.Errorf("another policy was put on the agent itself: %v, %v", got, err)
 	}
 	if inside(agent).reward != nil || inside(first.WithReward(nil)).reward != nil {
 		t.Error("an agent without a reward has one")
