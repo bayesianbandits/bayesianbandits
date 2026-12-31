@@ -1,8 +1,8 @@
 Changelog
 =========
 
-Unreleased
-----------
+1.7.0rc1 (2026-12-31)
+---------------------
 
 **New features**
 
@@ -34,6 +34,9 @@ Unreleased
   ``X`` every context. Under ``ThompsonSampling`` a large batch was passed in
   pieces, which gave wrong probabilities for a reward that compares contexts
   (#345)
+- ``InformationDirectedSampling`` leaves out an arm whose reward is ``-inf``
+  in every draw, like the other policies. It used to pull the first arm
+  every time, even if that was the one ruled out (#348)
 - ``EXP3A`` gives the right probabilities for slates of more than about 20
   arms. They were off by up to 1.5% for all 100 of 100 equal arms, and by 17%
   for all 200 of 200 (#351)
