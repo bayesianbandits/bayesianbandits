@@ -662,15 +662,15 @@ def _row_sliceable(X: Any) -> Any:
 
 
 def _take_rows(X: Any, indices: Union[NDArray[np.intp], slice]) -> Any:
-    """Positionally select rows from an array, sparse matrix, DataFrame
-    or list.
+    """Positionally select rows from an array, sparse matrix, DataFrame,
+    list or tuple.
 
     Plain ``X[indices]`` selects *columns by label* on a DataFrame, so
     DataFrames must go through ``iloc``.
     """
     if hasattr(X, "iloc"):
         return X.iloc[indices]
-    if isinstance(X, list) and not isinstance(indices, slice):
+    if isinstance(X, (list, tuple)) and not isinstance(indices, slice):
         return [X[i] for i in indices]
     return X[indices]
 

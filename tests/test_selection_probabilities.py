@@ -732,6 +732,27 @@ def test_propensity_samples_must_be_a_positive_integer(bad: Any) -> None:
     )
 
 
+@pytest.mark.parametrize("rows", [np.asarray, list, tuple])
+def test_featurizer_may_return_rows_of_any_kind(rows: Callable[[Any], Any]) -> None:
+    class Rows(ArmFeaturizer[int]):
+        def transform(self, X: Any, *, action_tokens: Sequence[int]) -> Any:
+            return rows(np.vstack([X * token for token in action_tokens]))
+
+    agent = LipschitzContextualAgent(
+        [Arm(1), Arm(-1)],
+        ThompsonSampling(propensity_samples=100),
+        arm_featurizer=Rows(),
+        learner=NormalRegressor(alpha=1e6, beta=1.0).fit(
+            np.ones((1, 1)), np.array([1e6])
+        ),
+        random_seed=0,
+    )
+
+    _, probs = agent.pull_with_probabilities(np.array([[1.0], [-1.0]]))
+
+    assert probs.tolist() == [[1.0, 0.0], [0.0, 1.0]]
+
+
 def test_sample_rewards_honours_an_explicit_marginal_request() -> None:
     """``MARGINAL_ONLY`` is 0, falsy; it must still override the policy."""
     agent = LipschitzContextualAgent(
