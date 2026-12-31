@@ -6,7 +6,7 @@ authors = [{ name = "Rishi Kulkarni", email = "rishi@kulkarni.science" }]
 requires-python = ">=3.11"
 readme = "README.md"
 dependencies = [
-    "scipy>=1.14.0",
+    "scipy>=1.15",
     "numpy>=2.0",
     "scikit-learn>=1.7.2",
     "attrs>=21.2.0",

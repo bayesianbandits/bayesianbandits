@@ -71,3 +71,22 @@ jobs:
     - name: Test with pytest
       run: |
         pytest tests/ -v
+
+  oldest:
+    name: Oldest supported versions
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+
+    - name: Install dependencies
+      # one command, so that pytest and pandas can't raise the others
+      run: |
+        sudo apt-get install -y libsuitesparse-dev
+        uv venv --python 3.11
+        uv pip install --resolution lowest-direct ".[cholmod,safetensors]" "pytest>=8.1.1" "pandas>=2.2.3"
+
+    - name: Test with pytest
+      run: .venv/bin/pytest tests/ -v
