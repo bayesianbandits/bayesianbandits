@@ -32,12 +32,17 @@ Unreleased
   ``X`` every context. Under ``ThompsonSampling`` a large batch was passed in
   pieces, which gave wrong probabilities for a reward that compares contexts
   (#345)
+- ``EXP3A`` gives the right probabilities for slates of more than about 20
+  arms. They were off by up to 1.5% for all 100 of 100 equal arms, and by 17%
+  for all 200 of 200 (#351)
 
 **Infrastructure**
 
 - Test against scikit-learn 1.10.0 and Python 3.15, drop scikit-learn 1.6.1
   and Python 3.10, which is past its end of life. The minimums are now
   Python 3.11 and scikit-learn 1.7.2 (#346)
+- Require SciPy 1.15. The package asked for 1.14, where importing it fails.
+  The tests now also run on the oldest supported versions (#350)
 
 1.6.0 (2026-12-20)
 ------------------

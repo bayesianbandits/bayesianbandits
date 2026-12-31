@@ -35,7 +35,8 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"NaN moved with the smallest", "upper_confidence_bound.go", "if v < pivot {", "if !(v >= pivot) {"},
 	{"NaN above the quantile ignored", "upper_confidence_bound.go", "if !(v > b) {", "if v < b || b != b {"},
 
-	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(probabilities, picks, 1-p.epsilon)", "addPicks(probabilities, picks, 1-p.epsilon-p.epsilon/float64(arms))"},
+	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(table, best, 1-p.epsilon)", "addPicks(table, best, 1-p.epsilon-p.epsilon/float64(arms))"},
+	{"certain of the arm it explored", "epsilon_greedy.go", "addPicks(table, best,", "addPicks(table, picks,"},
 	{"explores when it should not", "epsilon_greedy.go", "rng.uniform() < p.epsilon", "rng.uniform() > p.epsilon"},
 	{"explores one arm of a slate", "epsilon_greedy.go", "picks = rng.choose(arms, slots)", "picks[0] = rng.integer(arms)"},
 
@@ -48,7 +49,8 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"underflowed slots all even", "exp3a.go", "if w == 0 {", "if w < 0 {"},
 	{"first slot repeated", "exp3a.go", "out[m][arm] += d * both", "out[m][arm] = out[0][arm] + 0*d*both"},
 	{"arm races itself", "exp3a.go", "after := ahead[arm], behind[arm+1]", "after := ahead[arm], behind[arm]"},
-	{"time steps too long", "exp3a.go", "logStep = 0.25", "logStep = 0.3"},
+	{"time steps too long", "exp3a.go", "logStep := 1 /", "logStep := 1.2 /"},
+	{"time steps too long for a long slate", "exp3a.go", "max(k, 16)", "16"},
 	{"tiny weight overflows the clock", "exp3a.go", "w*half*half", "w*(half*half)"},
 
 	{"tied draw to every winner", "information_directed_sampling.go", "split[i].share = 1 / float64(len(split))", "split[i].share = 1"},

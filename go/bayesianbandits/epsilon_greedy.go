@@ -47,20 +47,14 @@ func (p EpsilonGreedy) SelectWithProbabilities(samples [][][]float64, rng *rand.
 	return decideEach(p, samples, topK, from(rng), true)
 }
 
-func (p EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bool) ([]int, [][]float64, error) {
+func (p EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
 		return nil, nil, err
 	}
 	arms := len(samples)
-	picks := rank(means(samples), slots)
-	probabilities := newTable(slots, arms)
-	for _, slot := range probabilities {
-		for arm := range slot {
-			slot[arm] = p.epsilon / float64(arms)
-		}
-	}
-	addPicks(probabilities, picks, 1-p.epsilon)
+	best := rank(means(samples), slots)
+	picks := best
 	if rng.uniform() < p.epsilon {
 		if topK == 0 {
 			picks = []int{rng.integer(arms)}
@@ -68,5 +62,15 @@ func (p EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bo
 			picks = rng.choose(arms, slots)
 		}
 	}
-	return picks, probabilities, nil
+	if !probabilities {
+		return picks, nil, nil
+	}
+	table := newTable(slots, arms)
+	for _, slot := range table {
+		for arm := range slot {
+			slot[arm] = p.epsilon / float64(arms)
+		}
+	}
+	addPicks(table, best, 1-p.epsilon)
+	return picks, table, nil
 }
