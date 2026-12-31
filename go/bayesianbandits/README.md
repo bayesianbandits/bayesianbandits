@@ -26,7 +26,7 @@ We'll install `bayesianbandits` in a virtual environment (the local `venv` direc
 
 ```bash
 python3 -m venv venv
-venv/bin/pip install "bayesianbandits[safetensors]>=1.7"
+venv/bin/pip install "bayesianbandits[safetensors]>=1.7.0rc1"
 ```
 
 A `ContextualAgent` gives each arm its own *learner*, so we can learn how the visitor's device affects the CTR of each ad independently. Since our outcomes are binary (click or no click), we'll use `BayesianGLM(link="logit")`, a Bayesian version of logistic regression, to estimate the probability of a click for each ad. We'll use Thompson sampling as our policy.

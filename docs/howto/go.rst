@@ -31,7 +31,7 @@ and install the Python dependencies in a virtual environment in the example dire
    git clone https://github.com/bayesianbandits/bayesianbandits
    cd bayesianbandits/go/bayesianbandits/examples/server
    python3 -m venv venv
-   venv/bin/pip install "bayesianbandits[safetensors]>=1.7"
+   venv/bin/pip install "bayesianbandits[safetensors]>=1.7.0rc1"
 
 Since we don't have any data yet, we'll run ``learn.py`` without any arguments to
 save the initial state of the agent to ``agent.safetensors``. The server in
