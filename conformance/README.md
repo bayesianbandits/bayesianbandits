@@ -23,7 +23,7 @@ Python runs them in `tests/test_conformance.py`, Go in `conformance_test.go`, `d
 | `decisions` | the random choices made, in order |
 | `expect` | `pick` and `probabilities[arm]`, or with `top_k`, `picks` and `probabilities[slot][arm]` |
 
-NaN and the infinities are the strings `"nan"`, `"inf"` and `"-inf"`. Picks must match exactly and probabilities to 1e-9. A NaN score ranks as minus infinity.
+NaN and the infinities are the strings `"nan"`, `"inf"` and `"-inf"`. Picks must match exactly and probabilities to 1e-9. A NaN score ranks as minus infinity. InformationDirectedSampling decides as if arms at minus infinity or NaN in every draw were not there, and they only take the places of a slate that are left over, in order.
 
 Languages don't share a random number generator, so a case records what was chosen at random, and a test hands those choices back:
 

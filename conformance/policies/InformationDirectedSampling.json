@@ -1332,5 +1332,284 @@
         [0.0, 0.0, 1.0]
       ]
     }
+  },
+  {
+    "id": "ids-ruled-out-top-None",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": null,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [0.0, 3.0, 1.0, 1.0],
+      [2.0, 0.0, 1.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"],
+      [1.0, 1.0, 2.0, 0.0]
+    ],
+    "decisions": [
+      {"uniform": 0.624232}
+    ],
+    "expect": {
+      "pick": 1,
+      "probabilities": [0.0, 1.0, 0.0, 0.0, 0.0]
+    }
+  },
+  {
+    "id": "ids-ruled-out-top-2",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 2,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [0.0, 3.0, 1.0, 1.0],
+      [2.0, 0.0, 1.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"],
+      [1.0, 1.0, 2.0, 0.0]
+    ],
+    "decisions": [
+      {"uniform": 0.037962},
+      {"uniform": 0.502079}
+    ],
+    "expect": {
+      "picks": [1, 4],
+      "probabilities": [
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.030303030303030002, 0.0, 0.96969696969697]
+      ]
+    }
+  },
+  {
+    "id": "ids-ruled-out-top-5",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 5,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [0.0, 3.0, 1.0, 1.0],
+      [2.0, 0.0, 1.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"],
+      [1.0, 1.0, 2.0, 0.0]
+    ],
+    "decisions": [
+      {"uniform": 0.273531},
+      {"uniform": 0.55933},
+      {"uniform": 0.49302},
+      {"uniform": 0.654378},
+      {"uniform": 0.505304}
+    ],
+    "expect": {
+      "picks": [1, 4, 2, 0, 3],
+      "probabilities": [
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.030303030303030002, 0.0, 0.96969696969697],
+        [0.0, 0.0, 0.96969696969697, 0.0, 0.030303030303030002],
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-ruled-out-odd-top-None",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": null,
+    "samples": [
+      [1.0, "-inf", 0.0, 2.0],
+      ["nan", "-inf", "-inf", "nan"],
+      [0.0, 3.0, 1.0, 1.0],
+      [1.0, 1.0, 2.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"integer": 2, "below": 3},
+      {"uniform": 0.535811}
+    ],
+    "expect": {
+      "pick": 0,
+      "probabilities": [1.0, 0.0, 0.0, 0.0, 0.0]
+    }
+  },
+  {
+    "id": "ids-ruled-out-odd-top-2",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 2,
+    "samples": [
+      [1.0, "-inf", 0.0, 2.0],
+      ["nan", "-inf", "-inf", "nan"],
+      [0.0, 3.0, 1.0, 1.0],
+      [1.0, 1.0, 2.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"integer": 1, "below": 3},
+      {"uniform": 0.206494},
+      {"uniform": 0.425908}
+    ],
+    "expect": {
+      "picks": [3, 0],
+      "probabilities": [
+        [0.0, 0.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-ruled-out-odd-top-5",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 5,
+    "samples": [
+      [1.0, "-inf", 0.0, 2.0],
+      ["nan", "-inf", "-inf", "nan"],
+      [0.0, 3.0, 1.0, 1.0],
+      [1.0, 1.0, 2.0, 0.0],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"integer": 2, "below": 3},
+      {"uniform": 0.607231},
+      {"uniform": 0.142954},
+      {"uniform": 0.59246},
+      {"uniform": 0.461971},
+      {"uniform": 0.753206}
+    ],
+    "expect": {
+      "picks": [0, 3, 2, 1, 4],
+      "probabilities": [
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 1.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-ruled-out-but-one-top-None",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": null,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [-5.0, -7.0, -6.0, -5.0],
+      ["nan", "-inf", "-inf", "nan"]
+    ],
+    "decisions": [
+      {"uniform": 0.776355}
+    ],
+    "expect": {
+      "pick": 1,
+      "probabilities": [0.0, 1.0, 0.0]
+    }
+  },
+  {
+    "id": "ids-ruled-out-but-one-top-2",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 2,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [-5.0, -7.0, -6.0, -5.0],
+      ["nan", "-inf", "-inf", "nan"]
+    ],
+    "decisions": [
+      {"uniform": 0.456473},
+      {"uniform": 0.958509}
+    ],
+    "expect": {
+      "picks": [1, 0],
+      "probabilities": [
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-ruled-out-but-one-top-5",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 5,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      [-5.0, -7.0, -6.0, -5.0],
+      ["nan", "-inf", "-inf", "nan"]
+    ],
+    "decisions": [
+      {"uniform": 0.419274},
+      {"uniform": 0.497069},
+      {"uniform": 0.234855}
+    ],
+    "expect": {
+      "picks": [1, 0, 2],
+      "probabilities": [
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-all-ruled-out-top-None",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": null,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      ["nan", "-inf", "-inf", "nan"],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"uniform": 0.830299}
+    ],
+    "expect": {
+      "pick": 0,
+      "probabilities": [1.0, 0.0, 0.0]
+    }
+  },
+  {
+    "id": "ids-all-ruled-out-top-2",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 2,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      ["nan", "-inf", "-inf", "nan"],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"uniform": 0.54456},
+      {"uniform": 0.029793}
+    ],
+    "expect": {
+      "picks": [0, 1],
+      "probabilities": [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0]
+      ]
+    }
+  },
+  {
+    "id": "ids-all-ruled-out-top-5",
+    "policy": "InformationDirectedSampling",
+    "parameters": {"samples": 4},
+    "top_k": 5,
+    "samples": [
+      ["-inf", "-inf", "-inf", "-inf"],
+      ["nan", "-inf", "-inf", "nan"],
+      ["-inf", "-inf", "-inf", "-inf"]
+    ],
+    "decisions": [
+      {"uniform": 0.813132},
+      {"uniform": 0.333146},
+      {"uniform": 0.373959}
+    ],
+    "expect": {
+      "picks": [0, 1, 2],
+      "probabilities": [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0]
+      ]
+    }
   }
 ]
