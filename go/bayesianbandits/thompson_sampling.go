@@ -1,7 +1,6 @@
 package bayesianbandits
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -10,19 +9,27 @@ import (
 
 // ThompsonSampling plays the arms whose single joint draw is largest. The
 // draws must be joint across arms: arms sharing a model share its draw.
-type ThompsonSampling struct {
-	// PropensitySamples is how many extra draws SelectWithProbabilities counts
-	// over, or 10,000 if it is 0. Fewer are faster and give rougher
-	// probabilities: 1,000 are within about 0.03. With n of them the arm that is
-	// picked gets at least 1/(n+1), even if its chance was lower. So weighting by
-	// 1/probability counts arms that rare for too little.
-	PropensitySamples int
+type ThompsonSampling struct{ propensitySamples int }
+
+// NewThompsonSampling makes the policy with 10,000 propensity samples.
+func NewThompsonSampling() ThompsonSampling {
+	return ThompsonSampling{propensitySamples: 10_000}
 }
 
-func (p ThompsonSampling) extraDraws() int { return cmp.Or(p.PropensitySamples, 10_000) }
+// WithPropensitySamples returns the policy with probabilities counted over
+// another number of extra draws. Fewer are faster and give rougher
+// probabilities: 1,000 are within about 0.03. With n of them the arm that is
+// picked gets at least 1/(n+1), even if its chance was lower. So weighting by
+// 1/probability counts arms that rare for too little.
+func (p ThompsonSampling) WithPropensitySamples(n int) ThompsonSampling {
+	p.propensitySamples = n
+	return p
+}
+
+func (p ThompsonSampling) extraDraws() int { return p.propensitySamples }
 
 func (p ThompsonSampling) check() error {
-	return checkCount("ThompsonSampling.PropensitySamples", p.PropensitySamples)
+	return checkCount("ThompsonSampling", "propensity samples", p.propensitySamples)
 }
 
 func (p ThompsonSampling) SamplesNeeded() int { return 1 }
@@ -51,8 +58,8 @@ func rankDraw(samples [][]float64, draw, k int) []int {
 }
 
 // SelectWithProbabilities counts how often each arm takes each slot, over the
-// deciding draw and PropensitySamples more from draw. Counting the deciding
-// draw keeps a chosen arm's probability above zero.
+// deciding draw and the propensity samples, which come from draw. Counting the
+// deciding draw keeps a chosen arm's probability above zero.
 func (p ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	picks, err := p.Select(samples, nil, topK)
 	if err != nil {

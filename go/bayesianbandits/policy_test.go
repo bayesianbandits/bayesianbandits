@@ -375,59 +375,48 @@ func TestNilIsGosOwnRandomness(t *testing.T) {
 	}
 }
 
-// TestDefaults compares settings left out with Python's defaults.
+// TestDefaults compares the settings with Python's, and with each one changed.
 func TestDefaults(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 1))
-	for _, c := range []struct{ short, long Policy }{
-		{ThompsonSampling{}, ThompsonSampling{PropensitySamples: 10_000}},
-		{UpperConfidenceBound{Alpha: 0.68}, UpperConfidenceBound{Alpha: 0.68, Samples: 1000}},
-		{EpsilonGreedy{Epsilon: 0.1}, EpsilonGreedy{Epsilon: 0.1, Samples: 1000}},
-		{EXP3A{}, EXP3A{Gamma: 0, Eta: 1, Samples: 100}},
-		{InformationDirectedSampling{}, InformationDirectedSampling{Samples: 1000}},
+	for _, c := range []struct{ got, want Policy }{
+		{NewThompsonSampling(), ThompsonSampling{10_000}},
+		{NewThompsonSampling().WithPropensitySamples(3), ThompsonSampling{3}},
+		{NewUpperConfidenceBound(), UpperConfidenceBound{0.68, 1000}},
+		{NewUpperConfidenceBound().WithAlpha(0), UpperConfidenceBound{0, 1000}},
+		{NewUpperConfidenceBound().WithSamples(3), UpperConfidenceBound{0.68, 3}},
+		{NewEpsilonGreedy(), EpsilonGreedy{0.1, 1000}},
+		{NewEpsilonGreedy().WithEpsilon(0), EpsilonGreedy{0, 1000}},
+		{NewEpsilonGreedy().WithSamples(3), EpsilonGreedy{0.1, 3}},
+		{NewEXP3A(), EXP3A{0, 1, 100}},
+		{NewEXP3A().WithGamma(0.5), EXP3A{0.5, 1, 100}},
+		{NewEXP3A().WithEta(2), EXP3A{0, 2, 100}},
+		{NewEXP3A().WithSamples(3), EXP3A{0, 1, 3}},
+		{NewInformationDirectedSampling(), InformationDirectedSampling{1000}},
+		{NewInformationDirectedSampling().WithSamples(3), InformationDirectedSampling{3}},
 	} {
-		size := c.long.SamplesNeeded()
-		if got := c.short.SamplesNeeded(); got != size {
-			t.Errorf("%T: %d draws, want %d", c.short, got, size)
+		if c.got != c.want {
+			t.Errorf("got %#v, want %#v", c.got, c.want)
 		}
-		samples := normalContexts(4, size, rng)
-		answer := func(p Policy) string {
-			asked, own := 0, rand.New(rand.NewPCG(2, 2))
-			picks, chances, err := p.SelectWithProbabilities(samples, own, func(n int) ([][][]float64, error) {
-				asked += n
-				return normalContexts(4, n, own), nil
-			}, 2)
-			return fmt.Sprint(picks, chances, asked, err)
-		}
-		if got, want := answer(c.short), answer(c.long); got != want {
-			t.Errorf("%T: %s, want %s", c.short, got, want)
-		}
-	}
-	// 0 is a setting of its own for these, and not the default
-	samples := alone([][]float64{{0, 9, 9}, {1, 1, 1}})
-	if picks, _ := (UpperConfidenceBound{}).Select(samples, nil, 0); picks[0][0] != 1 {
-		t.Error("a quantile of 0 is not the lowest draw")
-	}
-	if _, chances, _ := (EpsilonGreedy{}).SelectWithProbabilities(samples, nil, nil, 0); chances[0][0][0] != 1 {
-		t.Errorf("explored with %v for an epsilon of 0", chances)
 	}
 }
 
 func TestBadInput(t *testing.T) {
 	nan := math.NaN()
 	for says, policy := range map[string]Policy{
-		"ThompsonSampling.PropensitySamples must be positive, or 0 for the default, got -1":  ThompsonSampling{-1},
-		"UpperConfidenceBound.Alpha must be in [0, 1], got 1.5":                              UpperConfidenceBound{1.5, 10},
-		"UpperConfidenceBound.Alpha must be in [0, 1], got NaN":                              UpperConfidenceBound{nan, 10},
-		"EpsilonGreedy.Epsilon must be in [0, 1], got -0.1":                                  EpsilonGreedy{-0.1, 10},
-		"EpsilonGreedy.Epsilon must be in [0, 1], got NaN":                                   EpsilonGreedy{nan, 10},
-		"EXP3A.Gamma must be in [0, 1], got 2":                                               EXP3A{2, 1, 10},
-		"EXP3A.Eta must be positive and finite, or 0 for 1, got -1":                          EXP3A{0, -1, 10},
-		"EXP3A.Eta must be positive and finite, or 0 for 1, got +Inf":                        EXP3A{0, math.Inf(1), 10},
-		"EXP3A.Eta must be positive and finite, or 0 for 1, got NaN":                         EXP3A{0, nan, 10},
-		"InformationDirectedSampling.Samples must be positive, or 0 for the default, got -2": InformationDirectedSampling{-2},
-		"UpperConfidenceBound.Samples must be positive, or 0 for the default, got -3":        UpperConfidenceBound{0.5, -3},
-		"EpsilonGreedy.Samples must be positive, or 0 for the default, got -4":               EpsilonGreedy{0.5, -4},
-		"EXP3A.Samples must be positive, or 0 for the default, got -5":                       EXP3A{0, 1, -5},
+		"ThompsonSampling: propensity samples must be positive, got 0 (NewThompsonSampling has a default)":             ThompsonSampling{},
+		"UpperConfidenceBound: alpha must be in [0, 1], got 1.5":                                                       UpperConfidenceBound{1.5, 10},
+		"UpperConfidenceBound: alpha must be in [0, 1], got NaN":                                                       UpperConfidenceBound{nan, 10},
+		"UpperConfidenceBound: samples must be positive, got 0 (NewUpperConfidenceBound has a default)":                UpperConfidenceBound{},
+		"EpsilonGreedy: epsilon must be in [0, 1], got -0.1":                                                           EpsilonGreedy{-0.1, 10},
+		"EpsilonGreedy: epsilon must be in [0, 1], got NaN":                                                            EpsilonGreedy{nan, 10},
+		"EpsilonGreedy: samples must be positive, got 0 (NewEpsilonGreedy has a default)":                              EpsilonGreedy{},
+		"EXP3A: gamma must be in [0, 1], got 2":                                                                        EXP3A{2, 1, 10},
+		"EXP3A: eta must be positive and finite, got 0":                                                                EXP3A{0, 0, 10},
+		"EXP3A: eta must be positive and finite, got -1":                                                               EXP3A{0, -1, 10},
+		"EXP3A: eta must be positive and finite, got +Inf":                                                             EXP3A{0, math.Inf(1), 10},
+		"EXP3A: eta must be positive and finite, got NaN":                                                              EXP3A{0, nan, 10},
+		"EXP3A: samples must be positive, got 0 (NewEXP3A has a default)":                                              EXP3A{},
+		"InformationDirectedSampling: samples must be positive, got 0 (NewInformationDirectedSampling has a default)":  InformationDirectedSampling{},
+		"InformationDirectedSampling: samples must be positive, got -2 (NewInformationDirectedSampling has a default)": InformationDirectedSampling{-2},
 	} {
 		draw := func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }
 		if _, _, err := policy.SelectWithProbabilities(alone([][]float64{{1}, {2}}), nil, draw, 0); err == nil || err.Error() != "bayesianbandits: "+says {

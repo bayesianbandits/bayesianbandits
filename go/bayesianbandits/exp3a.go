@@ -1,7 +1,6 @@
 package bayesianbandits
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -13,25 +12,47 @@ import (
 //
 // Python's ix_gamma is only for learning.
 type EXP3A struct {
-	// Gamma is how much of the uniform choice to mix in, from 0 to 1.
-	Gamma float64
-	// Eta sharpens the weights. It has to be positive, and 0 stands for 1.
-	Eta float64
-	// Samples is how many draws each mean is over, or 100 if it is 0.
-	Samples int
+	gamma, eta float64
+	samples    int
+}
+
+// NewEXP3A makes the policy with a gamma of 0, an eta of 1 and 100 samples.
+func NewEXP3A() EXP3A { return EXP3A{gamma: 0, eta: 1, samples: 100} }
+
+// WithGamma returns the policy with another share of the uniform choice mixed
+// in, from 0 to 1.
+func (p EXP3A) WithGamma(gamma float64) EXP3A {
+	p.gamma = gamma
+	return p
+}
+
+// WithEta returns the policy with another eta, which has to be positive. More
+// favors the arms with the best means more.
+func (p EXP3A) WithEta(eta float64) EXP3A {
+	p.eta = eta
+	return p
+}
+
+// WithSamples returns the policy with each mean over another number of draws.
+func (p EXP3A) WithSamples(samples int) EXP3A {
+	p.samples = samples
+	return p
 }
 
 func (p EXP3A) check() error {
-	if !(p.Gamma >= 0 && p.Gamma <= 1) {
-		return fmt.Errorf("EXP3A.Gamma must be in [0, 1], got %v", p.Gamma)
+	if !(p.gamma >= 0 && p.gamma <= 1) {
+		return fmt.Errorf("EXP3A: gamma must be in [0, 1], got %v", p.gamma)
 	}
-	if !(p.Eta >= 0) || math.IsInf(p.Eta, 1) {
-		return fmt.Errorf("EXP3A.Eta must be positive and finite, or 0 for 1, got %v", p.Eta)
+	if err := checkCount("EXP3A", "samples", p.samples); err != nil {
+		return err
 	}
-	return checkCount("EXP3A.Samples", p.Samples)
+	if !(p.eta > 0) || math.IsInf(p.eta, 1) {
+		return fmt.Errorf("EXP3A: eta must be positive and finite, got %v", p.eta)
+	}
+	return nil
 }
 
-func (p EXP3A) SamplesNeeded() int { return cmp.Or(p.Samples, 100) }
+func (p EXP3A) SamplesNeeded() int { return p.samples }
 
 func (p EXP3A) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
@@ -47,7 +68,7 @@ func (p EXP3A) decide(samples [][]float64, topK int, rng decisions, probabilitie
 	if err != nil {
 		return nil, nil, err
 	}
-	weights, eta := means(samples), cmp.Or(p.Eta, 1)
+	weights := means(samples)
 	best := math.Inf(-1)
 	for arm, mean := range weights {
 		if math.IsNaN(mean) {
@@ -61,11 +82,11 @@ func (p EXP3A) decide(samples [][]float64, topK int, rng decisions, probabilitie
 		if mean != best { // the best can be infinite, and Inf - Inf is NaN
 			gap = mean - best
 		}
-		weights[arm] = math.Exp(eta * gap)
+		weights[arm] = math.Exp(p.eta * gap)
 		total += weights[arm]
 	}
 	for arm := range weights {
-		weights[arm] = weights[arm]*(1-p.Gamma)/total + p.Gamma/float64(len(weights))
+		weights[arm] = weights[arm]*(1-p.gamma)/total + p.gamma/float64(len(weights))
 	}
 	var picks []int
 	if topK == 0 {

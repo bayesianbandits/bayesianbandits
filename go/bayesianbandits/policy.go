@@ -4,7 +4,7 @@
 // Python writes its agent with save_state(agent, "agent.safetensors"). The file
 // has the learners and the arms' tokens, and a program gives the rest:
 //
-//	policy := bayesianbandits.ThompsonSampling{}
+//	policy := bayesianbandits.NewThompsonSampling()
 //	agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, featurize)
 //	...
 //	articles, err := agent.Pull(readers) // one for each reader
@@ -16,8 +16,7 @@
 // WithReward is for a reward function.
 //
 // Agents and learners never change, so any number of goroutines can share them,
-// except those WithRand made. A policy given by pointer is the exception: leave
-// it as it is once an agent has it. To take a new file, load it and replace the
+// except those WithRand made. To take a new file, load it and replace the
 // pointer to the agent. What a pull returns is the caller's to keep and change.
 //
 // Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
@@ -38,10 +37,11 @@ import (
 type DrawFunc func(size int) ([][][]float64, error)
 
 // A Policy chooses arms from posterior draws, samples[arm][context][draw].
-// Agents call it, so most programs only fill in the settings of one here, whose
-// defaults are Python's unless a field says otherwise. Loading an agent checks
-// them. An agent always gives its policy a *rand.Rand, and without an agent nil
-// stands for the numbers of math/rand/v2 itself.
+// Agents call it, so most programs only make one of those here. NewThompsonSampling
+// and the like have Python's defaults, With methods return a policy with one
+// setting changed, and loading an agent checks them all. An agent always gives its
+// policy a *rand.Rand, and without an agent nil stands for the numbers of
+// math/rand/v2 itself.
 //
 // An agent can hand over the contexts of a pull a few at a time, one call after
 // another. The draws are gone once a method returns, but the agent keeps what it
@@ -128,9 +128,9 @@ func checkSamples(samples [][]float64, topK int) (int, error) {
 	return min(max(topK, 1), len(samples)), nil
 }
 
-func checkCount(name string, samples int) error {
-	if samples < 0 {
-		return fmt.Errorf("%s must be positive, or 0 for the default, got %d", name, samples)
+func checkCount(policy, name string, n int) error {
+	if n < 1 {
+		return fmt.Errorf("%s: %s must be positive, got %d (New%[1]s has a default)", policy, name, n)
 	}
 	return nil
 }

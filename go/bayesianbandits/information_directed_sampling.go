@@ -10,17 +10,25 @@ import (
 // InformationDirectedSampling plays the mixture of at most two arms with the
 // smallest information ratio: expected regret squared over what playing would
 // reveal about which arm is best. The draws must be joint across arms.
-type InformationDirectedSampling struct {
-	// Samples is how many joint draws regret and information are estimated from,
-	// or 1000 if it is 0.
-	Samples int
+type InformationDirectedSampling struct{ samples int }
+
+// NewInformationDirectedSampling makes the policy with 1000 samples.
+func NewInformationDirectedSampling() InformationDirectedSampling {
+	return InformationDirectedSampling{samples: 1000}
+}
+
+// WithSamples returns the policy with regret and information estimated from
+// another number of joint draws.
+func (p InformationDirectedSampling) WithSamples(samples int) InformationDirectedSampling {
+	p.samples = samples
+	return p
 }
 
 func (p InformationDirectedSampling) check() error {
-	return checkCount("InformationDirectedSampling.Samples", p.Samples)
+	return checkCount("InformationDirectedSampling", "samples", p.samples)
 }
 
-func (p InformationDirectedSampling) SamplesNeeded() int { return cmp.Or(p.Samples, 1000) }
+func (p InformationDirectedSampling) SamplesNeeded() int { return p.samples }
 
 func (p InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)

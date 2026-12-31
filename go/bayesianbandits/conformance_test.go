@@ -68,26 +68,35 @@ func build(t testing.TB, name string, text json.RawMessage) Policy {
 	switch name {
 	case "ThompsonSampling":
 		var p struct {
-			PropensitySamples int `json:"propensity_samples"`
+			N int `json:"propensity_samples"`
 		}
 		read(&p)
-		return ThompsonSampling(p)
+		return NewThompsonSampling().WithPropensitySamples(p.N)
 	case "UpperConfidenceBound":
-		var p UpperConfidenceBound
+		var p struct {
+			Alpha   float64
+			Samples int
+		}
 		read(&p)
-		return p
+		return NewUpperConfidenceBound().WithAlpha(p.Alpha).WithSamples(p.Samples)
 	case "EpsilonGreedy":
-		var p EpsilonGreedy
+		var p struct {
+			Epsilon float64
+			Samples int
+		}
 		read(&p)
-		return p
+		return NewEpsilonGreedy().WithEpsilon(p.Epsilon).WithSamples(p.Samples)
 	case "EXP3A":
-		var p EXP3A
+		var p struct {
+			Gamma, Eta float64
+			Samples    int
+		}
 		read(&p)
-		return p
+		return NewEXP3A().WithGamma(p.Gamma).WithEta(p.Eta).WithSamples(p.Samples)
 	case "InformationDirectedSampling":
-		var p InformationDirectedSampling
+		var p struct{ Samples int }
 		read(&p)
-		return p
+		return NewInformationDirectedSampling().WithSamples(p.Samples)
 	}
 	t.Fatalf("no Go policy called %s", name)
 	return nil

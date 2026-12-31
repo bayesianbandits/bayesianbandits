@@ -1,7 +1,6 @@
 package bayesianbandits
 
 import (
-	"cmp"
 	"fmt"
 	"math/rand/v2"
 )
@@ -9,21 +8,35 @@ import (
 // EpsilonGreedy plays the arms with the best means, or, with probability
 // epsilon, arms picked at random.
 type EpsilonGreedy struct {
-	// Epsilon is the chance of exploring, so with 0 it never does. Python's
-	// default is 0.1.
-	Epsilon float64
-	// Samples is how many draws each mean is over, or 1000 if it is 0.
-	Samples int
+	epsilon float64
+	samples int
+}
+
+// NewEpsilonGreedy makes the policy with an epsilon of 0.1 and 1000 samples.
+func NewEpsilonGreedy() EpsilonGreedy {
+	return EpsilonGreedy{epsilon: 0.1, samples: 1000}
+}
+
+// WithEpsilon returns the policy with another chance of exploring, from 0 to 1.
+func (p EpsilonGreedy) WithEpsilon(epsilon float64) EpsilonGreedy {
+	p.epsilon = epsilon
+	return p
+}
+
+// WithSamples returns the policy with each mean over another number of draws.
+func (p EpsilonGreedy) WithSamples(samples int) EpsilonGreedy {
+	p.samples = samples
+	return p
 }
 
 func (p EpsilonGreedy) check() error {
-	if !(p.Epsilon >= 0 && p.Epsilon <= 1) {
-		return fmt.Errorf("EpsilonGreedy.Epsilon must be in [0, 1], got %v", p.Epsilon)
+	if !(p.epsilon >= 0 && p.epsilon <= 1) {
+		return fmt.Errorf("EpsilonGreedy: epsilon must be in [0, 1], got %v", p.epsilon)
 	}
-	return checkCount("EpsilonGreedy.Samples", p.Samples)
+	return checkCount("EpsilonGreedy", "samples", p.samples)
 }
 
-func (p EpsilonGreedy) SamplesNeeded() int { return cmp.Or(p.Samples, 1000) }
+func (p EpsilonGreedy) SamplesNeeded() int { return p.samples }
 
 func (p EpsilonGreedy) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
@@ -44,11 +57,11 @@ func (p EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bo
 	probabilities := newTable(slots, arms)
 	for _, slot := range probabilities {
 		for arm := range slot {
-			slot[arm] = p.Epsilon / float64(arms)
+			slot[arm] = p.epsilon / float64(arms)
 		}
 	}
-	addPicks(probabilities, picks, 1-p.Epsilon)
-	if rng.uniform() < p.Epsilon {
+	addPicks(probabilities, picks, 1-p.epsilon)
+	if rng.uniform() < p.epsilon {
 		if topK == 0 {
 			picks = []int{rng.integer(arms)}
 		} else {

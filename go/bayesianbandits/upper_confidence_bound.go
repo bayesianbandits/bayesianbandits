@@ -1,7 +1,6 @@
 package bayesianbandits
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -10,21 +9,36 @@ import (
 // UpperConfidenceBound plays the arms with the largest upper quantile. That is
 // taken over fresh draws for each pull, so arms that are close take turns.
 type UpperConfidenceBound struct {
-	// Alpha is the quantile, so with 0 an arm is worth its lowest draw. Python's
-	// default is 0.68.
-	Alpha float64
-	// Samples is how many draws it is taken over, or 1000 if it is 0.
-	Samples int
+	alpha   float64
+	samples int
+}
+
+// NewUpperConfidenceBound makes the policy with an alpha of 0.68 and 1000
+// samples.
+func NewUpperConfidenceBound() UpperConfidenceBound {
+	return UpperConfidenceBound{alpha: 0.68, samples: 1000}
+}
+
+// WithAlpha returns the policy with another quantile, from 0 to 1.
+func (p UpperConfidenceBound) WithAlpha(alpha float64) UpperConfidenceBound {
+	p.alpha = alpha
+	return p
+}
+
+// WithSamples returns the policy with the quantile over another number of draws.
+func (p UpperConfidenceBound) WithSamples(samples int) UpperConfidenceBound {
+	p.samples = samples
+	return p
 }
 
 func (p UpperConfidenceBound) check() error {
-	if !(p.Alpha >= 0 && p.Alpha <= 1) {
-		return fmt.Errorf("UpperConfidenceBound.Alpha must be in [0, 1], got %v", p.Alpha)
+	if !(p.alpha >= 0 && p.alpha <= 1) {
+		return fmt.Errorf("UpperConfidenceBound: alpha must be in [0, 1], got %v", p.alpha)
 	}
-	return checkCount("UpperConfidenceBound.Samples", p.Samples)
+	return checkCount("UpperConfidenceBound", "samples", p.samples)
 }
 
-func (p UpperConfidenceBound) SamplesNeeded() int { return cmp.Or(p.Samples, 1000) }
+func (p UpperConfidenceBound) SamplesNeeded() int { return p.samples }
 
 func (p UpperConfidenceBound) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
@@ -52,11 +66,11 @@ func (p UpperConfidenceBound) decide(samples [][]float64, topK int, _ decisions,
 		scratch = buf[:n]
 	}
 	for arm, row := range samples {
-		if bar, full := best.bar(); full && !canExceed(row, p.Alpha, bar) {
+		if bar, full := best.bar(); full && !canExceed(row, p.alpha, bar) {
 			continue
 		}
 		copy(scratch, row)
-		best.offer(arm, quantile(scratch, p.Alpha))
+		best.offer(arm, quantile(scratch, p.alpha))
 	}
 	if !probabilities {
 		return best.arms, nil, nil

@@ -33,7 +33,7 @@ func ExampleLoadLearner() {
 }
 
 func ExampleReward_classes() {
-	policy := bayesianbandits.ThompsonSampling{PropensitySamples: 1000}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	// each arm has a DirichletClassifier for how many items a customer buys
 	agent, err := bayesianbandits.LoadAgent[int]("../../conformance/models/agent-dirichlet.safetensors", policy)
 	if err != nil {
@@ -64,7 +64,7 @@ func ExampleReward_classes() {
 }
 
 func ExampleLipschitzContextualAgent() {
-	policy := bayesianbandits.ThompsonSampling{PropensitySamples: 1000}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	type customer struct{ limit float64 } // the most to charge
 	// The arms are prices, and what Python's agent learned depends on nothing else
 	features := func(_ customer, prices []float64) ([]bayesianbandits.Row, error) {

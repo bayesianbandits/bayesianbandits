@@ -26,7 +26,7 @@ slates = agent.pull(readers, top_k=3)
 
 ```go
 // check every err, as the server below does
-agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", bayesianbandits.ThompsonSampling{}, features)
+agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", bayesianbandits.NewThompsonSampling(), features)
 
 articles, err := agent.Pull(readers)
 articles, probabilities, err := agent.PullWithProbabilities(readers)
@@ -40,8 +40,8 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `Agent(arms, policy)` | `LoadAgent[T](path, policy)` |
 | `ContextualAgent(arms, policy)` | `LoadContextualAgent[T](path, policy)` |
 | `LipschitzContextualAgent(arms, policy, featurizer, learner)` | `LoadLipschitzContextualAgent(path, policy, featurizer)` |
-| `ThompsonSampling()`, `EXP3A()`, `InformationDirectedSampling()` | `ThompsonSampling{}`, `EXP3A{}`, `InformationDirectedSampling{}` |
-| `EpsilonGreedy()`, `UpperConfidenceBound()` | `EpsilonGreedy{Epsilon: 0.1}`, `UpperConfidenceBound{Alpha: 0.68}` |
+| `ThompsonSampling()`, and so on for the other policies | `NewThompsonSampling()`, with the same defaults |
+| `EpsilonGreedy(epsilon=0.2, samples=500)` | `NewEpsilonGreedy().WithEpsilon(0.2).WithSamples(500)` |
 | `agent.pull(X)` | `agent.Pull(contexts)`, or `agent.Pull()` for an `Agent` |
 | `agent.pull(X, top_k=3)` | `agent.PullTopK(contexts, 3)` |
 | `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(contexts)` |
@@ -155,7 +155,7 @@ type agent = bayesianbandits.LipschitzContextualAgent[reader, string]
 var current atomic.Pointer[agent]
 
 func load(path string) error {
-	policy := bayesianbandits.ThompsonSampling{PropensitySamples: 1000}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	next, err := bayesianbandits.LoadLipschitzContextualAgent(path, policy, features)
 	if err != nil {
 		return err
@@ -262,9 +262,9 @@ router.POST("/pick", func(c *gin.Context) {
 - **Arms your program does not know.** They come from the file, and a map gives 0 for a missing one. Return an error, as `features` does above, or check `Tokens()` when you load the file.
 - **Memory that a function of yours uses again.** Requests that share an agent call its featurizer and reward function at the same time. The numbers in the rows have to stay as they are until the pull is over, and one pull makes the rows of all its contexts first.
 - **More features in the model than in your rows.** A `Row` that lists its `Features` leaves the others at zero, so a model with more goes unnoticed. One with only `Values`, as above, has to have them all.
-- **Rare arms weighted by the logged probability.** `ThompsonSampling` with `n` extra draws, which are its `PropensitySamples`, reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
+- **Rare arms weighted by the logged probability.** `ThompsonSampling` with `n` propensity samples reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
-- **`EpsilonGreedy{}` and `UpperConfidenceBound{}`.** A setting left out is Python's default, except that an `Epsilon` of 0 never explores and an `Alpha` of 0 goes by each arm's lowest draw. Set those two.
+- **`policy.WithEpsilon(0.2)` on a line of its own.** It returns a changed policy and leaves `policy` as it was, so assign what it returns.
 - **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. `EpsilonGreedy` and `EXP3A` explore, so they can also choose it.
 - **`InformationDirectedSampling` with a reward of `-Inf`.** It leaves out every draw in which a reward is infinite, so with one arm ruled out none are left and it picks the first arm. Give that arm a finite reward below all others, such as `-1e6`.
 - **`current.Load()` twice in one request.** The second can be another agent, with its arms in another order.
