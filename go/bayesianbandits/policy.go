@@ -4,8 +4,7 @@
 // Python writes its agent with save_state(agent, "agent.safetensors"). The file
 // has the learners and the arms' tokens, and a program gives the rest:
 //
-//	policy, err := bayesianbandits.NewThompsonSampling(10_000)
-//	...
+//	policy := bayesianbandits.ThompsonSampling{}
 //	agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, featurize)
 //	...
 //	articles, err := agent.Pull(readers) // one for each reader
@@ -16,10 +15,10 @@
 // LoadAgent and LoadContextualAgent are for Python's other two agents, and
 // WithReward is for a reward function.
 //
-// Agents, learners and policies never change, so any number of goroutines can
-// share them, except those WithRand made. To take a new file, load it and
-// replace the pointer to the agent. What a pull returns is the caller's to keep
-// and change.
+// Agents and learners never change, so any number of goroutines can share them,
+// except those WithRand made. A policy given by pointer is the exception: leave
+// it as it is once an agent has it. To take a new file, load it and replace the
+// pointer to the agent. What a pull returns is the caller's to keep and change.
 //
 // Underneath, LoadLearner reads a single model, whose Sample makes draws, and a
 // Policy chooses arms from them. The README has a whole program, and the answers in
@@ -39,10 +38,10 @@ import (
 type DrawFunc func(size int) ([][][]float64, error)
 
 // A Policy chooses arms from posterior draws, samples[arm][context][draw].
-// Agents call it, so most programs only make one. The policies here never change
-// after they are made, so any number of pulls can share one. An agent always
-// gives them a *rand.Rand, and without an agent nil stands for the numbers of
-// math/rand/v2 itself.
+// Agents call it, so most programs only fill in the settings of one here, whose
+// defaults are Python's unless a field says otherwise. Loading an agent checks
+// them. An agent always gives its policy a *rand.Rand, and without an agent nil
+// stands for the numbers of math/rand/v2 itself.
 //
 // An agent can hand over the contexts of a pull a few at a time, one call after
 // another. The draws are gone once a method returns, but the agent keeps what it
@@ -74,10 +73,14 @@ const drawCells, fewestDraws = 1 << 16, 16
 // A decider is a policy that settles one context at a time, from
 // draws[arm][draw].
 type decider interface {
+	check() error
 	decide(draws [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error)
 }
 
 func decideEach(p decider, samples [][][]float64, topK int, rng decisions, probabilities bool) ([][]int, [][][]float64, error) {
+	if err := p.check(); err != nil {
+		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
+	}
 	return eachContext(samples, func(_ int, draws [][]float64) ([]int, [][]float64, error) {
 		return p.decide(draws, topK, rng, probabilities)
 	})
@@ -125,9 +128,9 @@ func checkSamples(samples [][]float64, topK int) (int, error) {
 	return min(max(topK, 1), len(samples)), nil
 }
 
-func checkCount(samples int) error {
-	if samples < 1 {
-		return fmt.Errorf("bayesianbandits: samples must be positive, got %d", samples)
+func checkCount(name string, samples int) error {
+	if samples < 0 {
+		return fmt.Errorf("%s must be positive, or 0 for the default, got %d", name, samples)
 	}
 	return nil
 }

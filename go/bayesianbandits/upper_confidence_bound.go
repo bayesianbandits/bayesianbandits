@@ -1,6 +1,7 @@
 package bayesianbandits
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -9,36 +10,34 @@ import (
 // UpperConfidenceBound plays the arms with the largest upper quantile. That is
 // taken over fresh draws for each pull, so arms that are close take turns.
 type UpperConfidenceBound struct {
-	alpha   float64
-	samples int
+	// Alpha is the quantile, so with 0 an arm is worth its lowest draw. Python's
+	// default is 0.68.
+	Alpha float64
+	// Samples is how many draws it is taken over, or 1000 if it is 0.
+	Samples int
 }
 
-// NewUpperConfidenceBound makes the policy: alpha is the quantile (Python's
-// default is 0.68) and samples the draws it is taken over (1000).
-func NewUpperConfidenceBound(alpha float64, samples int) (*UpperConfidenceBound, error) {
-	if !(alpha >= 0 && alpha <= 1) {
-		return nil, fmt.Errorf("bayesianbandits: alpha must be in [0, 1], got %v", alpha)
+func (p UpperConfidenceBound) check() error {
+	if !(p.Alpha >= 0 && p.Alpha <= 1) {
+		return fmt.Errorf("UpperConfidenceBound.Alpha must be in [0, 1], got %v", p.Alpha)
 	}
-	if err := checkCount(samples); err != nil {
-		return nil, err
-	}
-	return &UpperConfidenceBound{alpha, samples}, nil
+	return checkCount("UpperConfidenceBound.Samples", p.Samples)
 }
 
-func (p *UpperConfidenceBound) SamplesNeeded() int { return p.samples }
+func (p UpperConfidenceBound) SamplesNeeded() int { return cmp.Or(p.Samples, 1000) }
 
-func (p *UpperConfidenceBound) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+func (p UpperConfidenceBound) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
 // SelectWithProbabilities gives each pick probability 1: given the draws, the
 // choice is certain.
-func (p *UpperConfidenceBound) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+func (p UpperConfidenceBound) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }
 
-func (p *UpperConfidenceBound) decide(samples [][]float64, topK int, _ decisions, probabilities bool) ([]int, [][]float64, error) {
+func (p UpperConfidenceBound) decide(samples [][]float64, topK int, _ decisions, probabilities bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
 		return nil, nil, err
@@ -53,11 +52,11 @@ func (p *UpperConfidenceBound) decide(samples [][]float64, topK int, _ decisions
 		scratch = buf[:n]
 	}
 	for arm, row := range samples {
-		if bar, full := best.bar(); full && !canExceed(row, p.alpha, bar) {
+		if bar, full := best.bar(); full && !canExceed(row, p.Alpha, bar) {
 			continue
 		}
 		copy(scratch, row)
-		best.offer(arm, quantile(scratch, p.alpha))
+		best.offer(arm, quantile(scratch, p.Alpha))
 	}
 	if !probabilities {
 		return best.arms, nil, nil

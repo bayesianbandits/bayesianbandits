@@ -25,8 +25,8 @@ slates = agent.pull(readers, top_k=3)
 ```
 
 ```go
-policy, err := bayesianbandits.NewThompsonSampling(10_000) // check every err, as the server below does
-agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, features)
+// check every err, as the server below does
+agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", bayesianbandits.ThompsonSampling{}, features)
 
 articles, err := agent.Pull(readers)
 articles, probabilities, err := agent.PullWithProbabilities(readers)
@@ -40,7 +40,8 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `Agent(arms, policy)` | `LoadAgent[T](path, policy)` |
 | `ContextualAgent(arms, policy)` | `LoadContextualAgent[T](path, policy)` |
 | `LipschitzContextualAgent(arms, policy, featurizer, learner)` | `LoadLipschitzContextualAgent(path, policy, featurizer)` |
-| `ThompsonSampling()` | `NewThompsonSampling(10_000)`, and so on for the other policies |
+| `ThompsonSampling()`, `EXP3A()`, `InformationDirectedSampling()` | `ThompsonSampling{}`, `EXP3A{}`, `InformationDirectedSampling{}` |
+| `EpsilonGreedy()`, `UpperConfidenceBound()` | `EpsilonGreedy{Epsilon: 0.1}`, `UpperConfidenceBound{Alpha: 0.68}` |
 | `agent.pull(X)` | `agent.Pull(contexts)`, or `agent.Pull()` for an `Agent` |
 | `agent.pull(X, top_k=3)` | `agent.PullTopK(contexts, 3)` |
 | `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(contexts)` |
@@ -153,10 +154,7 @@ type agent = bayesianbandits.LipschitzContextualAgent[reader, string]
 var current atomic.Pointer[agent]
 
 func load(path string) error {
-	policy, err := bayesianbandits.NewThompsonSampling(1000)
-	if err != nil {
-		return err
-	}
+	policy := bayesianbandits.ThompsonSampling{PropensitySamples: 1000}
 	next, err := bayesianbandits.LoadLipschitzContextualAgent(path, policy, features)
 	if err != nil {
 		return err
@@ -264,7 +262,8 @@ router.POST("/pick", func(c *gin.Context) {
 - **Arms your program does not know.** They come from the file, and a map gives 0 for a missing one. Return an error, as `features` does above, or check `Tokens()` when you load the file.
 - **Memory that a function of yours uses again.** Requests that share an agent call its featurizer and reward function at the same time. The rows and rewards have to stay as they are until the pull is over.
 - **More features in the model than in your rows.** A `Row` that lists its `Features` leaves the others at zero, so a model with more goes unnoticed. One with only `Values`, as above, has to have them all.
-- **Rare arms weighted by the logged probability.** `NewThompsonSampling(n)` reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
+- **Rare arms weighted by the logged probability.** `ThompsonSampling` with `n` extra draws, which are its `PropensitySamples`, reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
+- **`EpsilonGreedy{}` and `UpperConfidenceBound{}`.** A setting left out is Python's default, except that an `Epsilon` of 0 never explores and an `Alpha` of 0 goes by each arm's lowest draw. Set those two.
 - **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. Policies that explore can also choose it.
 - **`current.Load()` twice in one request.** The second can be another agent, with its arms in another order.

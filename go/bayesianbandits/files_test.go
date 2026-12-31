@@ -262,7 +262,7 @@ func FuzzRead(f *testing.F) {
 		}
 		f.Add(text)
 	}
-	policy := &ThompsonSampling{3}
+	policy := ThompsonSampling{3}
 	f.Fuzz(func(t *testing.T, text []byte) {
 		r, size := bytes.NewReader(text), int64(len(text))
 		rng := rand.New(rand.NewPCG(1, 1))

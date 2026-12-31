@@ -19,7 +19,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"slate longer than the arms", "policy.go", "return min(max(topK, 1), len(samples)), nil", "return max(topK, 1), nil"},
 
 	{"deciding draw not counted", "thompson_sampling.go", "addPicks(wins[i], slate, 1)", "addPicks(wins[i], slate, 0)"},
-	{"counts over one draw too few", "thompson_sampling.go", "float64(p.propensitySamples + 1)", "float64(p.propensitySamples)"},
+	{"counts over one draw too few", "thompson_sampling.go", "float64(extra + 1)", "float64(extra)"},
 	{"bar for the first slot, not the last", "thompson_sampling.go", "bar[i] = top[len(top)-1].score", "bar[i] = top[0].score"},
 	{"draws without enough scores skipped", "thompson_sampling.go", "addPicks(wins, rankDraw(draws, i, c.slots), 1)", ""},
 	{"last extra draw skipped", "thompson_sampling.go", "left > 0; left -= batch", "left > 1; left -= batch"},
@@ -31,19 +31,19 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"arm skipped that could just win", "upper_confidence_bound.go", "return within <= limit", "return within < limit"},
 	{"arm with NaN skipped", "upper_confidence_bound.go", "if x <= bar {", "if !(x > bar) {"},
 	{"caller's draws reordered", "upper_confidence_bound.go", "copy(scratch, row)", "scratch = row"},
-	{"wrong number of draws asked for", "upper_confidence_bound.go", "return p.samples }", "return 1 }"},
+	{"wrong number of draws asked for", "upper_confidence_bound.go", "return cmp.Or(p.Samples, 1000) }", "return cmp.Or(1, p.Samples) }"},
 	{"NaN moved with the smallest", "upper_confidence_bound.go", "if v < pivot {", "if !(v >= pivot) {"},
 	{"NaN above the quantile ignored", "upper_confidence_bound.go", "if !(v > b) {", "if v < b || b != b {"},
 
-	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(probabilities, picks, 1-p.epsilon)", "addPicks(probabilities, picks, 1-p.epsilon-p.epsilon/float64(arms))"},
-	{"explores when it should not", "epsilon_greedy.go", "rng.uniform() < p.epsilon", "rng.uniform() > p.epsilon"},
+	{"greedy arm not explored", "epsilon_greedy.go", "addPicks(probabilities, picks, 1-p.Epsilon)", "addPicks(probabilities, picks, 1-p.Epsilon-p.Epsilon/float64(arms))"},
+	{"explores when it should not", "epsilon_greedy.go", "rng.uniform() < p.Epsilon", "rng.uniform() > p.Epsilon"},
 	{"explores one arm of a slate", "epsilon_greedy.go", "picks = rng.choose(arms, slots)", "picks[0] = rng.integer(arms)"},
 
 	{"draw counted twice in a mean", "policy.go", "h += x[7]", "h += x[6]"},
-	{"no eta", "exp3a.go", "math.Exp(p.eta * gap)", "math.Exp(gap)"},
+	{"no eta", "exp3a.go", "math.Exp(eta * gap)", "math.Exp(0*eta + gap)"},
 	{"overflowed best arm", "exp3a.go", "if mean != best {", "if true {"},
 	{"NaN mean kept", "exp3a.go", "weights[arm] = math.Inf(-1)", "weights[arm] = mean"},
-	{"gamma added, not mixed", "exp3a.go", "weights[arm]*(1-p.gamma)/total", "weights[arm]/total"},
+	{"gamma added, not mixed", "exp3a.go", "weights[arm]*(1-p.Gamma)/total", "weights[arm]/total"},
 	{"underflowed slates in weight order", "exp3a.go", "slate[slot] = positive[i]", "slate[slot] = positive[i*0+slot]"},
 	{"underflowed slots all even", "exp3a.go", "if w == 0 {", "if w < 0 {"},
 	{"first slot repeated", "exp3a.go", "out[m][arm] += d * both", "out[m][arm] = out[0][arm] + 0*d*both"},
@@ -201,7 +201,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"every context at the first one's cost", "agent.go", "cost(context, context+1)", "cost(0*context, 1)"},
 	{"contexts for the cost at even steps", "agent.go", "i * (most - 1) / (few - 1)", "i * most / few"},
 	{"cost of some contexts for all", "agent.go", "apart*most > cost(0, most)*few", "apart > cost(0, most)"},
-	{"cost of 1000 draws for any policy", "agent.go", "draws = p.propensitySamples", "_ = p"},
+	{"cost of 1000 draws for any policy", "agent.go", "draws = p.extraDraws()", "_ = p"},
 	{"the first context's draw for all", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[:last-first]"},
 	{"group that runs into the next", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[first:last]"},
 	{"shared draw replaced", "agent.go", "\t\tif size > 1 {\n\t\t\tif own, err", "\t\tif size > 0 {\n\t\t\tif own, err"},
@@ -290,6 +290,17 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"contexts: no room for a draw", "thompson_sampling.go", "max(fewestDraws, drawCells/(arms*contexts))", "drawCells/(arms*contexts)"},
 	{"contexts: extra draws for other contexts accepted", "thompson_sampling.go", "|| len(more[0]) != contexts {", "{"},
 
+	{"defaults: another count of extra draws", "thompson_sampling.go", "cmp.Or(p.PropensitySamples, 10_000)", "cmp.Or(p.PropensitySamples, 1000)"},
+	{"defaults: no eta", "exp3a.go", "cmp.Or(p.Eta, 1)", "p.Eta"},
+	{"defaults: another count of draws", "exp3a.go", "cmp.Or(p.Samples, 100)", "cmp.Or(p.Samples, 1000)"},
+	{"defaults: no epsilon taken for the default", "epsilon_greedy.go", "rng.uniform() < p.Epsilon", "rng.uniform() < cmp.Or(p.Epsilon, 0.1)"},
+	{"defaults: no epsilon reported as the default", "epsilon_greedy.go", "1-p.Epsilon)", "1-cmp.Or(p.Epsilon, 0.1))"},
+	{"defaults: lowest draw taken for the default", "upper_confidence_bound.go", "quantile(scratch, p.Alpha)", "quantile(scratch, cmp.Or(p.Alpha, 0.68))"},
+	{"settings: not checked", "policy.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
+	{"settings: not checked for ThompsonSampling", "thompson_sampling.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
+	{"settings: not checked when loading", "agent.go", "if err := p.check(); err != nil {", "if err := p.check(); false {"},
+	{"settings: negative count", "policy.go", "if samples < 0 {", "if false {"},
+
 	// these are in shortcuts for sizes that the cases don't have
 	{"fast: quantile from an unrounded product, as arm64 would", "upper_confidence_bound.go", "position - float64(low)", "math.FMA(q, float64(len(x)-1), -float64(low))"},
 	{"fast: infinite draw halfway", "upper_confidence_bound.go", "fraction >= 0.5", "fraction > 0.5"},
@@ -332,6 +343,10 @@ func TestMistakesAreCaught(t *testing.T) {
 				test = "Test(FastPaths|QuantileOf.*|ThompsonSamplingDraws.*|SampleIsWhole)"
 			case strings.HasPrefix(m.name, "contexts: "):
 				test = "Test(Contexts|ManyContexts|ThompsonSamplingDraws.*|BadInput)"
+			case strings.HasPrefix(m.name, "defaults: "):
+				test = "Test(Cases|Defaults)"
+			case strings.HasPrefix(m.name, "settings: "):
+				test = "TestBadInput"
 			case m.file == "random.go":
 				test = "Test(PicksFollowProbabilities|With.*|RandomSlates|RandomVariates)"
 			case m.file == "agent.go":

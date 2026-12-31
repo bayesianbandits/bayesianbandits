@@ -460,6 +460,11 @@ func newChooser[C any, T comparable](texts []json.RawMessage, policy Policy) (ch
 	if policy == nil {
 		return c, errors.New("no policy given")
 	}
+	if p, ok := policy.(interface{ check() error }); ok {
+		if err := p.check(); err != nil {
+			return c, err
+		}
+	}
 	if len(texts) == 0 {
 		return c, errors.New("the agent has no arms")
 	}
@@ -543,8 +548,8 @@ func (c *chooser[C, T]) group(at scorer, contexts, size int) int {
 	draws := size
 	if size == 1 { // for a policy that asks for more, in batches
 		size, draws = fewestDraws, 1000
-		if p, ok := c.policy.(*ThompsonSampling); ok {
-			draws = p.propensitySamples
+		if p, ok := c.policy.(interface{ extraDraws() int }); ok {
+			draws = p.extraDraws()
 		}
 	}
 	most := min(contexts, max(1, drawCells/len(c.tokens)/size))

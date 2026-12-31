@@ -476,10 +476,7 @@ func findAgent(t testing.TB, id string) agentCase {
 // often each arm is picked with the probabilities reported.
 func TestPicksFollowThePosterior(t *testing.T) {
 	const pulls = 20_000
-	policy, err := NewThompsonSampling(pulls)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := ThompsonSampling{pulls}
 	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
 		c := findAgent(t, id)
 		agent, err := c.load(t, policy)
@@ -516,12 +513,12 @@ func TestPicksFollowThePosterior(t *testing.T) {
 func TestContextsShareADraw(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 8))
 	row, other := Row{Values: []float64{1, -0.5, 0, 2}}, Row{Values: []float64{0, 2, 1, 0}}
-	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), &ThompsonSampling{5})
+	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), ThompsonSampling{5})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, learner := findCase(t, "draws-normal-unfitted-few")
-	shared := between(learner, 2, &ThompsonSampling{5})
+	shared := between(learner, 2, ThompsonSampling{5})
 	picked := map[any]int{}
 	for range 200 {
 		arms, err := contextual.WithRand(rng).Pull([]Row{row, other, row})
@@ -591,11 +588,11 @@ func TestBatchIsEachContext(t *testing.T) {
 		policy Policy
 		noise  float64
 	}{
-		"ThompsonSampling":            {&ThompsonSampling{100_000}, 0.01},
-		"UpperConfidenceBound":        {&UpperConfidenceBound{0.7, 20_001}, 0},
-		"UpperConfidenceBound, pairs": {&UpperConfidenceBound{0.7, 8000}, 0}, // the contexts in groups of two
-		"EXP3A":                       {&EXP3A{0.1, 1, 50_000}, 0.01},
-		"InformationDirectedSampling": {&InformationDirectedSampling{200_000}, 0.12}, // its shares are a ratio of small numbers
+		"ThompsonSampling":            {ThompsonSampling{100_000}, 0.01},
+		"UpperConfidenceBound":        {UpperConfidenceBound{0.7, 20_001}, 0},
+		"UpperConfidenceBound, pairs": {UpperConfidenceBound{0.7, 8000}, 0}, // the contexts in groups of two
+		"EXP3A":                       {EXP3A{0.1, 1, 50_000}, 0.01},
+		"InformationDirectedSampling": {InformationDirectedSampling{200_000}, 0.12}, // its shares are a ratio of small numbers
 	} {
 		contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), c.policy)
 		if err != nil {
@@ -671,7 +668,7 @@ func TestManyContexts(t *testing.T) {
 		"groups":                       {2000, 2*drawCells/2/fewestDraws + 5, nil},
 		"more contexts than drawCells": {20, drawCells/2 + 1, keep},
 	} {
-		agent := between(learner, 2, &ThompsonSampling{c.draws}).WithRand(rng).WithReward(c.reward)
+		agent := between(learner, 2, ThompsonSampling{c.draws}).WithRand(rng).WithReward(c.reward)
 		many := make([][]Row, c.contexts)
 		for i := range many {
 			many[i] = three[i%3]
@@ -687,7 +684,7 @@ func TestManyContexts(t *testing.T) {
 			}
 		}
 	}
-	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), &ThompsonSampling{5})
+	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), ThompsonSampling{5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,16 +756,16 @@ func TestGroupsFollowTheCost(t *testing.T) {
 		row    func(context, arm int) Row
 		want   int
 	}{
-		{"shared features", g, &UpperConfidenceBound{0.7, 100}, 100, shared, drawCells / arms / 100},
-		{"own features", g, &UpperConfidenceBound{0.7, 100}, 100, own, 1},
-		{"the same cost either way", gamma.model, &UpperConfidenceBound{0.7, 100}, 100, group, 1},
-		{"shared features, one draw to decide", g, &ThompsonSampling{1000}, 1, shared, contexts},
-		{"own features, one draw to decide", g, &ThompsonSampling{1000}, 1, own, 1},
-		{"a first context without features", g, &ThompsonSampling{1000}, 1, emptyEvery(contexts), contexts},
-		{"every fifth context without features", g, &ThompsonSampling{1000}, 1, emptyEvery(5), contexts},
-		{"many draws to make a root for", unfitted, &ThompsonSampling{1000}, 1, partly, 1},
-		{"few draws to make a root for", unfitted, &ThompsonSampling{20}, 1, partly, contexts},
-		{"more draws than fit", g, &UpperConfidenceBound{0.7, drawCells}, drawCells, shared, 1},
+		{"shared features", g, UpperConfidenceBound{0.7, 100}, 100, shared, drawCells / arms / 100},
+		{"own features", g, UpperConfidenceBound{0.7, 100}, 100, own, 1},
+		{"the same cost either way", gamma.model, UpperConfidenceBound{0.7, 100}, 100, group, 1},
+		{"shared features, one draw to decide", g, ThompsonSampling{1000}, 1, shared, contexts},
+		{"own features, one draw to decide", g, ThompsonSampling{1000}, 1, own, 1},
+		{"a first context without features", g, ThompsonSampling{1000}, 1, emptyEvery(contexts), contexts},
+		{"every fifth context without features", g, ThompsonSampling{1000}, 1, emptyEvery(5), contexts},
+		{"many draws to make a root for", unfitted, ThompsonSampling{1000}, 1, partly, 1},
+		{"few draws to make a root for", unfitted, ThompsonSampling{20}, 1, partly, contexts},
+		{"more draws than fit", g, UpperConfidenceBound{0.7, drawCells}, drawCells, shared, 1},
 	} {
 		a := &LipschitzContextualAgent[int, int]{chooser[int, int]{tokens: given(arms), policy: c.policy}, &Learner{model: c.model},
 			func(contexts, tokens []int) (rows []Row, _ error) {
@@ -831,7 +828,7 @@ func TestSlicesEndWithTheirDraws(t *testing.T) {
 		pad(samples)
 		return samples, nil
 	}
-	arms, table, err := between(learner, 2, &ThompsonSampling{20}).WithReward(numbered).PullWithProbabilities(contexts[:3])
+	arms, table, err := between(learner, 2, ThompsonSampling{20}).WithReward(numbered).PullWithProbabilities(contexts[:3])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -843,7 +840,7 @@ func TestSlicesEndWithTheirDraws(t *testing.T) {
 	whole := []float64{0, 0, 0, 1, 1, 1} // of one draw
 	headers := [][]float64{whole[:1], whole[1:2], whole[2:3], whole[3:4], whole[4:5], whole[5:]}
 	fixed := [][][]float64{headers[:3], headers[3:]}
-	agent := between(learner, 2, padding{&ThompsonSampling{1}}).WithReward(func([][][]float64, []int, [][]Row) ([][][]float64, error) { return fixed, nil })
+	agent := between(learner, 2, padding{ThompsonSampling{1}}).WithReward(func([][][]float64, []int, [][]Row) ([][][]float64, error) { return fixed, nil })
 	arms, table, err = agent.PullWithProbabilities(contexts[:3])
 	if want := "[1 1 1] [[0 1] [0 1] [0 1]] <nil>"; fmt.Sprint(arms, table, err) != want {
 		t.Errorf("rewards in one piece of memory: %v %v %v, want %s", arms, table, err, want)
@@ -856,7 +853,7 @@ func TestSlicesEndWithTheirDraws(t *testing.T) {
 			arms, table, err := between(learner, 2, policy).WithRand(rand.New(rand.NewPCG(seed, 4))).PullWithProbabilities(contexts)
 			return fmt.Sprint(arms, table, err)
 		}
-		if seeded(padding{&ThompsonSampling{20}}) != seeded(&ThompsonSampling{20}) {
+		if seeded(padding{ThompsonSampling{20}}) != seeded(ThompsonSampling{20}) {
 			t.Error("a policy that appends to its draws changed the answers")
 		}
 	}
@@ -869,7 +866,7 @@ func TestWidthIsOneForAPull(t *testing.T) {
 	short, long, beyond := Row{Values: []float64{1}}, Row{Values: []float64{1, 2}}, Row{Features: []int{1}, Values: []float64{2}}
 	for _, samples := range []int{10, drawCells} {
 		for _, odd := range []Row{long, beyond} {
-			policy := &UpperConfidenceBound{0.7, samples}
+			policy := UpperConfidenceBound{0.7, samples}
 			_, err := between(learner, 2, policy).Pull([][]Row{{short, short}, {short, odd}})
 			if err == nil || !strings.Contains(err.Error(), "the row of context 1 for arm 1 has") {
 				t.Errorf("%d draws, %v: error %v", samples, odd, err)
@@ -884,7 +881,7 @@ func TestWidthIsOneForAPull(t *testing.T) {
 
 // keeping is a policy that still reads its draws after asking for more, and that
 // needs random numbers.
-type keeping struct{ *ThompsonSampling }
+type keeping struct{ ThompsonSampling }
 
 func (keeping) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, draw DrawFunc, _ int) ([][]int, [][][]float64, error) {
 	rng.Float64()
@@ -906,7 +903,7 @@ func (keeping) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, dr
 }
 
 func TestPolicyKeepsItsDraws(t *testing.T) {
-	agent, err := findAgent(t, "agents-lipschitz-nig-law").load(t, keeping{&ThompsonSampling{1}})
+	agent, err := findAgent(t, "agents-lipschitz-nig-law").load(t, keeping{ThompsonSampling{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +962,7 @@ func TestTwinArms(t *testing.T) {
 		"nearly the same":       {few, []Row{x, dense(1, 1, 3.000000001, 0)}, 0.5},
 	} {
 		last := len(c.rows) - 1
-		agent := between(c.learner, len(c.rows), &ThompsonSampling{draws}).WithRand(rand.New(rand.NewPCG(1, 2)))
+		agent := between(c.learner, len(c.rows), ThompsonSampling{draws}).WithRand(rand.New(rand.NewPCG(1, 2)))
 		_, probabilities, err := agent.PullWithProbabilities([][]Row{c.rows})
 		if err != nil {
 			t.Fatal(err)
@@ -999,7 +996,7 @@ func TestMixedOutputs(t *testing.T) {
 		posteriors = append(posteriors, p)
 	}
 	const draws = 50
-	c := &chooser[int, string]{tokens: []string{"a", "b", "c"}, policy: &ThompsonSampling{draws}}
+	c := &chooser[int, string]{tokens: []string{"a", "b", "c"}, policy: ThompsonSampling{draws}}
 	again := random{rand.New(rand.NewPCG(1, 2))}
 	c.reward = func(contexts [][][]float64, _ []string, _ []int) ([][][]float64, error) {
 		samples := slices.Concat(contexts...)
@@ -1029,7 +1026,7 @@ func TestMixedOutputs(t *testing.T) {
 
 func TestAgentIsShared(t *testing.T) {
 	for _, id := range []string{"agents-normal-law", "agents-contextual-normal-law", "agents-lipschitz-nig-law"} {
-		agent, err := findAgent(t, id).load(t, &ThompsonSampling{300})
+		agent, err := findAgent(t, id).load(t, ThompsonSampling{300})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1065,7 +1062,7 @@ func never(t *testing.T) Reward[int, int] {
 }
 
 func TestBadPulls(t *testing.T) {
-	policy := &ThompsonSampling{10}
+	policy := ThompsonSampling{10}
 	contextual, err := LoadContextualAgent[any](modelPath("agent-contextual-normal.safetensors"), policy)
 	if err != nil {
 		t.Fatal(err)
@@ -1085,7 +1082,7 @@ func TestBadPulls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byGroup, err := LoadContextualAgent[int](modelPath("agent-dirichlet.safetensors"), &UpperConfidenceBound{0.7, 40_000})
+	byGroup, err := LoadContextualAgent[int](modelPath("agent-dirichlet.safetensors"), UpperConfidenceBound{0.7, 40_000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1126,7 +1123,7 @@ func TestBadPulls(t *testing.T) {
 		"row missing":           {pull(featurizes([]Row{row, row, row, row, row}, nil), 2), "the arm featurizer returned 5 rows for 3 arms and 2 contexts"},
 		"featurizer that fails": {pull(featurizes(nil, broken), 1), "arm featurizer: no such reader"},
 		"context bad in a later group": {pull(with(func(a *agent) {
-			a.policy, a.featurize = &EXP3A{0, 1, 30_000}, givenRows[int]([]Row{row, row, row, narrow, row, row})
+			a.policy, a.featurize = EXP3A{0, 1, 30_000}, givenRows[int]([]Row{row, row, row, narrow, row, row})
 		}), 2), "the row of context 1 for arm 1 has 1 features, not 4"},
 		"one context's rows for two": {pull(featurizes([]Row{row, row, row}, nil), 2), "the arm featurizer returned 3 rows for 3 arms and 2 contexts"},
 		"row too many":               {pull(featurizes([]Row{row, row, row, row}, nil), 1), "the arm featurizer returned 4 rows for 3 arms and 1 contexts"},
@@ -1141,8 +1138,8 @@ func TestBadPulls(t *testing.T) {
 			_, err := byGroup.Pull([]Row{narrow, narrow})
 			return err
 		}, "needs WithReward"},
-		"policy that fails":       {pull(with(func(a *agent) { a.policy = &refusing{&UpperConfidenceBound{0.7, 40_000}, 0, broken} }), 3), "no such reader"},
-		"policy that fails later": {pull(with(func(a *agent) { a.policy = &refusing{&UpperConfidenceBound{0.7, 40_000}, 2, broken} }), 3), "no such reader"},
+		"policy that fails":       {pull(with(func(a *agent) { a.policy = &refusing{UpperConfidenceBound{0.7, 40_000}, 0, broken} }), 3), "no such reader"},
+		"policy that fails later": {pull(with(func(a *agent) { a.policy = &refusing{UpperConfidenceBound{0.7, 40_000}, 2, broken} }), 3), "no such reader"},
 		"empty slate":             {func() error { _, err := shared.WithReward(never(t)).PullTopK(given(1), 0); return err }, "at least 1"},
 		"negative slate": {func() error {
 			_, _, err := shared.WithReward(never(t)).PullTopKWithProbabilities(given(1), oneArm)
@@ -1155,7 +1152,7 @@ func TestBadPulls(t *testing.T) {
 		"reward too long":                          {both(returns(one, one, [][]float64{{1, 2}}), 1), "returned 2 numbers for arm 2, not one for each of 1 draws"},
 		"later reward too long":                    {pull(returns([][]float64{{1}, {1, 2}}, [][]float64{{1}, {1}}, [][]float64{{1}, {1}}), 2), "returned 2 numbers for arm 3, not one for each of 1 draws"},
 		"no reward for classes":                    {func() error { _, err := classes.Pull(); return err }, "needs WithReward"},
-		"no draws":                                 {pull(with(func(a *agent) { a.policy = &UpperConfidenceBound{} }), 1), "asked for 0 draws"},
+		"no draws":                                 {pull(with(func(a *agent) { a.policy = noDraws{policy} }), 1), "asked for 0 draws"},
 		"no more draws":                            {both(with(func(a *agent) { a.policy = noMore{policy} }), 1), "asked for 0 draws"},
 		"policy without a choice":                  {pull(chooses(nil, nil), 1), "chose 0 arms"},
 		"policy without a context":                 {pull(chooses(nil, []int{0}), 2), "chose in 1 contexts, with probabilities in 0, not 2"},
@@ -1204,7 +1201,7 @@ func TestBadPulls(t *testing.T) {
 
 // refusing is a policy that stops with an error after some calls.
 type refusing struct {
-	*UpperConfidenceBound
+	UpperConfidenceBound
 	left int
 	err  error
 }
@@ -1216,8 +1213,13 @@ func (p *refusing) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]
 	return p.UpperConfidenceBound.Select(samples, rng, topK)
 }
 
+// noDraws asks for no draws.
+type noDraws struct{ ThompsonSampling }
+
+func (noDraws) SamplesNeeded() int { return 0 }
+
 // noMore asks for more draws, but none.
-type noMore struct{ *ThompsonSampling }
+type noMore struct{ ThompsonSampling }
 
 func (noMore) SelectWithProbabilities(_ [][][]float64, _ *rand.Rand, draw DrawFunc, _ int) ([][]int, [][][]float64, error) {
 	_, err := draw(0)
@@ -1226,7 +1228,7 @@ func (noMore) SelectWithProbabilities(_ [][][]float64, _ *rand.Rand, draw DrawFu
 
 // fixed is a policy with the same answer every time.
 type fixed struct {
-	*ThompsonSampling
+	ThompsonSampling
 	picks   [][]int
 	chances [][][]float64
 }
@@ -1238,7 +1240,7 @@ func (p fixed) SelectWithProbabilities([][][]float64, *rand.Rand, DrawFunc, int)
 
 // TestSettings has rewards that decide the pull, on each kind of agent.
 func TestSettings(t *testing.T) {
-	policy := &ThompsonSampling{10}
+	policy := ThompsonSampling{10}
 	row := Row{Values: make([]float64, 4)}
 	independent, err := LoadAgent[any](modelPath("agent-gamma.safetensors"), policy)
 	if err != nil {
@@ -1327,7 +1329,7 @@ func checkSettings[A settable[A]](t *testing.T, agent A, inside func(A) *chooser
 func TestWithLeavesTheAgentAlone(t *testing.T) {
 	rows := []Row{{Values: []float64{1}}, {Values: []float64{1}}}
 	learner := independent(t)
-	agent := between(learner, 2, &ThompsonSampling{10})
+	agent := between(learner, 2, ThompsonSampling{10})
 	first := func(samples [][][]float64, _ []int, _ [][]Row) ([][][]float64, error) {
 		samples[1][0][0] = math.Inf(-1)
 		return samples, nil
@@ -1365,7 +1367,7 @@ func TestWithLeavesTheAgentAlone(t *testing.T) {
 }
 
 func TestTokensAreRead(t *testing.T) {
-	policy := &ThompsonSampling{10}
+	policy := ThompsonSampling{10}
 	try := func(tokens string, load func(f *openFile) error) error {
 		f := takeApart(t, "agent-lipschitz-nig.safetensors")
 		f.replace(t, "state", `"arms": [3, 1, 2]`, `"arms": `+tokens)
@@ -1431,7 +1433,7 @@ func as[T comparable](t *testing.T, policy Policy, want ...T) func(f *openFile) 
 }
 
 func TestWrongAgentsAreRefused(t *testing.T) {
-	policy := &ThompsonSampling{10}
+	policy := ThompsonSampling{10}
 	loaders := map[string]func(path string) error{
 		"learner":    func(path string) error { _, err := LoadLearner(path); return err },
 		"agent":      func(path string) error { _, err := LoadAgent[any](path, policy); return err },

@@ -1,6 +1,7 @@
 package bayesianbandits
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -9,23 +10,27 @@ import (
 
 // ThompsonSampling plays the arms whose single joint draw is largest. The
 // draws must be joint across arms: arms sharing a model share its draw.
-type ThompsonSampling struct{ propensitySamples int }
-
-// NewThompsonSampling makes the policy. propensitySamples (Python's default is
-// 10,000) is how many extra draws SelectWithProbabilities counts over. Fewer are
-// faster and give rougher probabilities: 1,000 are within about 0.03. The arm
-// that is picked gets at least 1/(propensitySamples+1), even if its chance was
-// lower. So weighting by 1/probability counts arms that rare for too little.
-func NewThompsonSampling(propensitySamples int) (*ThompsonSampling, error) {
-	if propensitySamples < 1 {
-		return nil, fmt.Errorf("bayesianbandits: propensitySamples must be positive, got %d", propensitySamples)
-	}
-	return &ThompsonSampling{propensitySamples}, nil
+type ThompsonSampling struct {
+	// PropensitySamples is how many extra draws SelectWithProbabilities counts
+	// over, or 10,000 if it is 0. Fewer are faster and give rougher
+	// probabilities: 1,000 are within about 0.03. With n of them the arm that is
+	// picked gets at least 1/(n+1), even if its chance was lower. So weighting by
+	// 1/probability counts arms that rare for too little.
+	PropensitySamples int
 }
 
-func (p *ThompsonSampling) SamplesNeeded() int { return 1 }
+func (p ThompsonSampling) extraDraws() int { return cmp.Or(p.PropensitySamples, 10_000) }
 
-func (p *ThompsonSampling) Select(samples [][][]float64, _ *rand.Rand, topK int) ([][]int, error) {
+func (p ThompsonSampling) check() error {
+	return checkCount("ThompsonSampling.PropensitySamples", p.PropensitySamples)
+}
+
+func (p ThompsonSampling) SamplesNeeded() int { return 1 }
+
+func (p ThompsonSampling) Select(samples [][][]float64, _ *rand.Rand, topK int) ([][]int, error) {
+	if err := p.check(); err != nil {
+		return nil, fmt.Errorf("bayesianbandits: %w", err)
+	}
 	picks, _, err := eachContext(samples, func(_ int, draws [][]float64) ([]int, [][]float64, error) {
 		slots, err := checkSamples(draws, topK)
 		if err != nil {
@@ -46,28 +51,25 @@ func rankDraw(samples [][]float64, draw, k int) []int {
 }
 
 // SelectWithProbabilities counts how often each arm takes each slot, over the
-// deciding draw and propensitySamples more from draw. Counting the deciding
+// deciding draw and PropensitySamples more from draw. Counting the deciding
 // draw keeps a chosen arm's probability above zero.
-func (p *ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
+func (p ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	picks, err := p.Select(samples, nil, topK)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := checkCount(p.propensitySamples); err != nil {
 		return nil, nil, err
 	}
 	if draw == nil {
 		return nil, nil, errors.New("bayesianbandits: ThompsonSampling needs draw to estimate probabilities")
 	}
-	arms, contexts, slots := len(samples), len(picks), len(picks[0])
+	arms, contexts, slots, extra := len(samples), len(picks), len(picks[0]), p.extraDraws()
 	wins := make([][][]float64, contexts)
 	for i, slate := range picks {
 		wins[i] = newTable(slots, arms)
 		addPicks(wins[i], slate, 1)
 	}
-	batch := min(p.propensitySamples, max(fewestDraws, drawCells/(arms*contexts)))
+	batch := min(extra, max(fewestDraws, drawCells/(arms*contexts)))
 	counter := newWinCounter(slots)
-	for left := p.propensitySamples; left > 0; left -= batch {
+	for left := extra; left > 0; left -= batch {
 		size := min(batch, left)
 		more, err := draw(size)
 		if err != nil {
@@ -93,7 +95,7 @@ func (p *ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *ran
 	for _, table := range wins {
 		for _, slot := range table {
 			for arm := range slot {
-				slot[arm] /= float64(p.propensitySamples + 1)
+				slot[arm] /= float64(extra + 1)
 			}
 		}
 	}

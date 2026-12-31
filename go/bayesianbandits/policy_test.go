@@ -11,13 +11,6 @@ import (
 	"testing"
 )
 
-func must[T Policy](policy T, err error) Policy {
-	if err != nil {
-		panic(err)
-	}
-	return policy
-}
-
 // normalContexts are normalDraws for one context.
 func normalContexts(arms, size int, rng *rand.Rand) [][][]float64 {
 	return alone(normalDraws(arms, size, rng))
@@ -40,11 +33,11 @@ func normalDraws(arms, size int, rng *rand.Rand) [][]float64 {
 func TestPicksFollowProbabilities(t *testing.T) {
 	const workers, rounds = 4, 20_000
 	policies := map[string]Policy{
-		"thompson":        must(NewThompsonSampling(workers * rounds)),
-		"epsilon-greedy":  must(NewEpsilonGreedy(0.4, 20)),
-		"exp3a":           must(NewEXP3A(0.1, 1, 20)),
-		"exp3a-underflow": must(NewEXP3A(0, 1e5, 20)),
-		"ids":             must(NewInformationDirectedSampling(20)),
+		"thompson":        ThompsonSampling{workers * rounds},
+		"epsilon-greedy":  EpsilonGreedy{0.4, 20},
+		"exp3a":           EXP3A{0.1, 1, 20},
+		"exp3a-underflow": EXP3A{0, 1e5, 20},
+		"ids":             InformationDirectedSampling{20},
 	}
 	for name, policy := range policies {
 		for _, topK := range []int{0, 1, 3, 5} {
@@ -119,11 +112,11 @@ func TestPicksFollowProbabilities(t *testing.T) {
 func TestOnePlace(t *testing.T) {
 	samples := alone([][]float64{{3, 1, 2, 0}, {2, 3, 0, 1}, {0, 2, 3, 1}, {1, 0, 1, 3}})
 	for name, policy := range map[string]Policy{
-		"ThompsonSampling":            &ThompsonSampling{10},
-		"UpperConfidenceBound":        &UpperConfidenceBound{0.7, 4},
-		"EpsilonGreedy":               &EpsilonGreedy{0.5, 4},
-		"EXP3A":                       &EXP3A{0.1, 1, 4},
-		"InformationDirectedSampling": &InformationDirectedSampling{4},
+		"ThompsonSampling":            ThompsonSampling{10},
+		"UpperConfidenceBound":        UpperConfidenceBound{0.7, 4},
+		"EpsilonGreedy":               EpsilonGreedy{0.5, 4},
+		"EXP3A":                       EXP3A{0.1, 1, 4},
+		"InformationDirectedSampling": InformationDirectedSampling{4},
 	} {
 		for seed := range uint64(100) {
 			one, err := policy.Select(samples, rand.New(rand.NewPCG(1, seed)), 0)
@@ -166,11 +159,11 @@ func TestContexts(t *testing.T) {
 		return out
 	}
 	for name, policy := range map[string]Policy{
-		"ThompsonSampling":            &ThompsonSampling{50},
-		"UpperConfidenceBound":        &UpperConfidenceBound{0.7, 9},
-		"EpsilonGreedy":               &EpsilonGreedy{0.5, 9},
-		"EXP3A":                       &EXP3A{0.1, 1, 9},
-		"InformationDirectedSampling": &InformationDirectedSampling{9},
+		"ThompsonSampling":            ThompsonSampling{50},
+		"UpperConfidenceBound":        UpperConfidenceBound{0.7, 9},
+		"EpsilonGreedy":               EpsilonGreedy{0.5, 9},
+		"EXP3A":                       EXP3A{0.1, 1, 9},
+		"InformationDirectedSampling": InformationDirectedSampling{9},
 	} {
 		samples, more := table(policy.SamplesNeeded()), table(50)
 		draw := func(draws [][][]float64) DrawFunc {
@@ -240,7 +233,7 @@ func TestRandomSlates(t *testing.T) {
 
 func TestThompsonSamplingDrawsInBatches(t *testing.T) {
 	const draws = drawCells + 2 // the last batch is a short one
-	policy := must(NewThompsonSampling(draws))
+	policy := ThompsonSampling{draws}
 	asked := 0
 	samples := [][][]float64{{{1}, {1}, {1}}, {{0}, {0}, {0}}}
 	_, probabilities, err := policy.SelectWithProbabilities(samples, nil, func(size int) ([][][]float64, error) {
@@ -284,7 +277,7 @@ func TestFastPaths(t *testing.T) {
 			low, high := row[int(at)], row[int(math.Ceil(at))]
 			quantiles[arm] = low + (high-low)*(at-math.Floor(at))
 		}
-		picks, err := must(NewUpperConfidenceBound(alpha, size)).Select(alone(ties), nil, topK)
+		picks, err := UpperConfidenceBound{alpha, size}.Select(alone(ties), nil, topK)
 		if want := rank(quantiles, slots); err != nil || !slices.Equal(picks[0], want) {
 			t.Fatalf("quantile %v of %v: picked %v, want %v, error %v", alpha, ties, picks, want, err)
 		}
@@ -295,7 +288,7 @@ func TestFastPaths(t *testing.T) {
 		for draw := range size {
 			addPicks(wins, rankDraw(ties, draw, slots), 1)
 		}
-		_, got, err := must(NewThompsonSampling(size)).SelectWithProbabilities(alone(first), nil, func(int) ([][][]float64, error) { return alone(ties), nil }, topK)
+		_, got, err := ThompsonSampling{size}.SelectWithProbabilities(alone(first), nil, func(int) ([][][]float64, error) { return alone(ties), nil }, topK)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,8 +343,8 @@ func TestQuantileOfInfiniteDraws(t *testing.T) {
 func TestNilIsGosOwnRandomness(t *testing.T) {
 	samples := normalContexts(6, 20, rand.New(rand.NewPCG(1, 1)))
 	for _, policy := range []Policy{
-		must(NewThompsonSampling(10)), must(NewUpperConfidenceBound(0.7, 20)), must(NewEpsilonGreedy(0.9, 20)),
-		must(NewEXP3A(0.5, 1, 20)), must(NewInformationDirectedSampling(20)),
+		ThompsonSampling{10}, UpperConfidenceBound{0.7, 20}, EpsilonGreedy{0.9, 20},
+		EXP3A{0.5, 1, 20}, InformationDirectedSampling{20},
 	} {
 		draw := func(n int) ([][][]float64, error) { return normalContexts(6, n, rand.New(rand.NewPCG(2, 2))), nil }
 		for range 50 {
@@ -365,27 +358,75 @@ func TestNilIsGosOwnRandomness(t *testing.T) {
 	}
 }
 
+// TestDefaults compares settings left out with Python's defaults.
+func TestDefaults(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 1))
+	for _, c := range []struct{ short, long Policy }{
+		{ThompsonSampling{}, ThompsonSampling{PropensitySamples: 10_000}},
+		{UpperConfidenceBound{Alpha: 0.68}, UpperConfidenceBound{Alpha: 0.68, Samples: 1000}},
+		{EpsilonGreedy{Epsilon: 0.1}, EpsilonGreedy{Epsilon: 0.1, Samples: 1000}},
+		{EXP3A{}, EXP3A{Gamma: 0, Eta: 1, Samples: 100}},
+		{InformationDirectedSampling{}, InformationDirectedSampling{Samples: 1000}},
+	} {
+		size := c.long.SamplesNeeded()
+		if got := c.short.SamplesNeeded(); got != size {
+			t.Errorf("%T: %d draws, want %d", c.short, got, size)
+		}
+		samples := normalContexts(4, size, rng)
+		answer := func(p Policy) string {
+			asked, own := 0, rand.New(rand.NewPCG(2, 2))
+			picks, chances, err := p.SelectWithProbabilities(samples, own, func(n int) ([][][]float64, error) {
+				asked += n
+				return normalContexts(4, n, own), nil
+			}, 2)
+			return fmt.Sprint(picks, chances, asked, err)
+		}
+		if got, want := answer(c.short), answer(c.long); got != want {
+			t.Errorf("%T: %s, want %s", c.short, got, want)
+		}
+	}
+	// 0 is a setting of its own for these, and not the default
+	samples := alone([][]float64{{0, 9, 9}, {1, 1, 1}})
+	if picks, _ := (UpperConfidenceBound{}).Select(samples, nil, 0); picks[0][0] != 1 {
+		t.Error("a quantile of 0 is not the lowest draw")
+	}
+	if _, chances, _ := (EpsilonGreedy{}).SelectWithProbabilities(samples, nil, nil, 0); chances[0][0][0] != 1 {
+		t.Errorf("explored with %v for an epsilon of 0", chances)
+	}
+}
+
 func TestBadInput(t *testing.T) {
 	nan := math.NaN()
-	for name, make := range map[string]func() error{
-		"propensity samples": func() error { _, err := NewThompsonSampling(0); return err },
-		"alpha":              func() error { _, err := NewUpperConfidenceBound(1.5, 10); return err },
-		"alpha NaN":          func() error { _, err := NewUpperConfidenceBound(nan, 10); return err },
-		"epsilon":            func() error { _, err := NewEpsilonGreedy(-0.1, 10); return err },
-		"gamma":              func() error { _, err := NewEXP3A(2, 1, 10); return err },
-		"eta":                func() error { _, err := NewEXP3A(0, 0, 10); return err },
-		"eta infinite":       func() error { _, err := NewEXP3A(0, math.Inf(1), 10); return err },
-		"eta NaN":            func() error { _, err := NewEXP3A(0, nan, 10); return err },
-		"samples":            func() error { _, err := NewInformationDirectedSampling(0); return err },
+	for says, policy := range map[string]Policy{
+		"ThompsonSampling.PropensitySamples must be positive, or 0 for the default, got -1":  ThompsonSampling{-1},
+		"UpperConfidenceBound.Alpha must be in [0, 1], got 1.5":                              UpperConfidenceBound{1.5, 10},
+		"UpperConfidenceBound.Alpha must be in [0, 1], got NaN":                              UpperConfidenceBound{nan, 10},
+		"EpsilonGreedy.Epsilon must be in [0, 1], got -0.1":                                  EpsilonGreedy{-0.1, 10},
+		"EpsilonGreedy.Epsilon must be in [0, 1], got NaN":                                   EpsilonGreedy{nan, 10},
+		"EXP3A.Gamma must be in [0, 1], got 2":                                               EXP3A{2, 1, 10},
+		"EXP3A.Eta must be positive and finite, or 0 for 1, got -1":                          EXP3A{0, -1, 10},
+		"EXP3A.Eta must be positive and finite, or 0 for 1, got +Inf":                        EXP3A{0, math.Inf(1), 10},
+		"EXP3A.Eta must be positive and finite, or 0 for 1, got NaN":                         EXP3A{0, nan, 10},
+		"InformationDirectedSampling.Samples must be positive, or 0 for the default, got -2": InformationDirectedSampling{-2},
+		"UpperConfidenceBound.Samples must be positive, or 0 for the default, got -3":        UpperConfidenceBound{0.5, -3},
+		"EpsilonGreedy.Samples must be positive, or 0 for the default, got -4":               EpsilonGreedy{0.5, -4},
+		"EXP3A.Samples must be positive, or 0 for the default, got -5":                       EXP3A{0, 1, -5},
 	} {
-		if make() == nil {
-			t.Errorf("%s: no error", name)
+		draw := func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }
+		if _, _, err := policy.SelectWithProbabilities(alone([][]float64{{1}, {2}}), nil, draw, 0); err == nil || err.Error() != "bayesianbandits: "+says {
+			t.Errorf("%#v: error %v, want %q", policy, err, says)
+		}
+		if _, err := policy.Select(alone([][]float64{{1}, {2}}), nil, 0); err == nil || err.Error() != "bayesianbandits: "+says {
+			t.Errorf("%#v: error %v without probabilities, want %q", policy, err, says)
+		}
+		if _, err := LoadAgent[any](modelPath("agent-gamma.safetensors"), policy); err == nil || !strings.HasSuffix(err.Error(), ".safetensors: "+says) {
+			t.Errorf("%#v: error %v when loading an agent, want %q", policy, err, says)
 		}
 	}
 
 	rng := rand.New(rand.NewPCG(1, 1))
-	thompson := must(NewThompsonSampling(10))
-	exp3a := must(NewEXP3A(0, 1, 2))
+	thompson := ThompsonSampling{10}
+	exp3a := EXP3A{0, 1, 2}
 	two := alone([][]float64{{1}, {2}})
 	for name, c := range map[string]struct {
 		policy  Policy
@@ -410,7 +451,6 @@ func TestBadInput(t *testing.T) {
 		"too few arms":     {thompson, two, 0, func(n int) ([][][]float64, error) { return alone(newTable(1, n)), nil }, "2 arms in 1 contexts"},
 		"too few contexts": {thompson, [][][]float64{{{1}, {1}}, {{2}, {2}}}, 0, func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }, "2 arms in 2 contexts"},
 		"uneven new draws": {thompson, two, 0, func(n int) ([][][]float64, error) { return [][][]float64{newTable(1, n), newTable(1, 1)}, nil }, "arm 1 has 1 draws"},
-		"count of zero":    {&ThompsonSampling{}, two, 0, func(n int) ([][][]float64, error) { return alone(newTable(2, n)), nil }, "must be positive"},
 		"failed draw":      {thompson, two, 0, func(int) ([][][]float64, error) { return nil, fmt.Errorf("failed") }, "failed"},
 	} {
 		if _, _, err := c.policy.SelectWithProbabilities(c.samples, rng, c.draw, c.topK); err == nil || !strings.Contains(err.Error(), c.says) {
@@ -424,11 +464,11 @@ func BenchmarkPolicies(b *testing.B) {
 		name   string
 		policy Policy
 	}{
-		{"thompson", must(NewThompsonSampling(10_000))},
-		{"ucb", must(NewUpperConfidenceBound(0.68, 1000))},
-		{"epsilon-greedy", must(NewEpsilonGreedy(0.1, 1000))},
-		{"exp3a", must(NewEXP3A(0, 1, 100))},
-		{"ids", must(NewInformationDirectedSampling(1000))},
+		{"thompson", ThompsonSampling{10_000}},
+		{"ucb", UpperConfidenceBound{0.68, 1000}},
+		{"epsilon-greedy", EpsilonGreedy{0.1, 1000}},
+		{"exp3a", EXP3A{0, 1, 100}},
+		{"ids", InformationDirectedSampling{1000}},
 	}
 	for _, arms := range []int{10, 100} {
 		for _, p := range policies {
