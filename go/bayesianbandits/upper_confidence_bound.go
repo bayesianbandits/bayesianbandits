@@ -6,26 +6,45 @@ import (
 	"math/rand/v2"
 )
 
-// UpperConfidenceBound plays the arms with the largest upper quantile. That is
-// taken over fresh draws for each pull, so arms that are close take turns.
+// UpperConfidenceBound pulls the arm with the highest estimated quantile of
+// the reward distribution.
+//
+// Suppose two ads have the same estimated click-through rate, but we've seen
+// considerably fewer impressions of one of them. If we lined up the draws for
+// each ad from lowest to highest and compared their 68th percentiles (the
+// default), we'd tend to favor the ad we're less certain about.
+//
+// Since we make new draws on each pull, either ad can win if the two
+// estimates are close.
+//
+// See [NewUpperConfidenceBound] for the defaults and [Policies] for a
+// comparison with the other policies.
+//
+// [Policies]: https://bayesianbandits.readthedocs.io/en/latest/math/policies.html
 type UpperConfidenceBound struct {
 	alpha   float64
 	samples int
 }
 
-// NewUpperConfidenceBound makes the policy with an alpha of 0.68 and 1000
-// samples.
+// NewUpperConfidenceBound returns an [UpperConfidenceBound] policy with alpha
+// set to 0.68 and 1,000 draws per arm.
 func NewUpperConfidenceBound() UpperConfidenceBound {
 	return UpperConfidenceBound{alpha: 0.68, samples: 1000}
 }
 
-// WithAlpha returns the policy with another quantile, from 0 to 1.
+// WithAlpha returns a copy of the policy that compares the alpha quantile of
+// each arm's draws.
+//
+// You can use any alpha from 0 (the minimum) to 1 (the maximum). At 0.5 we're
+// comparing medians, so there's no bonus for uncertainty. Increasing alpha
+// above 0.5 tends to favor arms we're less certain about.
 func (p UpperConfidenceBound) WithAlpha(alpha float64) UpperConfidenceBound {
 	p.alpha = alpha
 	return p
 }
 
-// WithSamples returns the policy with the quantile over another number of draws.
+// WithSamples returns a copy of the policy with the given number of draws per
+// arm. Fewer draws speed up a pull but give you a less precise estimate.
 func (p UpperConfidenceBound) WithSamples(samples int) UpperConfidenceBound {
 	p.samples = samples
 	return p
@@ -38,15 +57,22 @@ func (p UpperConfidenceBound) check() error {
 	return checkCount("UpperConfidenceBound", "samples", p.samples)
 }
 
+// SamplesNeeded tells the agent how many draws to use to estimate each arm's
+// quantile for a given context.
 func (p UpperConfidenceBound) SamplesNeeded() int { return p.samples }
 
+// Select returns the arm indices in decreasing order of their estimated
+// quantiles. See [Policy] for how to index samples.
 func (p UpperConfidenceBound) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
-// SelectWithProbabilities gives each pick probability 1: given the draws, the
-// choice is certain.
+// SelectWithProbabilities returns the arm indices and the probability of each
+// arm occupying each position.
+//
+// Once the agent has made the draws, the ranking is deterministic, so each
+// chosen arm has probability 1 in its position.
 func (p UpperConfidenceBound) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }

@@ -105,7 +105,8 @@ takes the agent itself and writes a `safetensors
 The arrays are stored uncompressed, so the file is quick to write and
 read but larger than a compressed pickle. Beside the state, the file has
 what a program in another language needs to draw from the model, such as
-the Cholesky factor of each precision, which ``load_state`` skips. A
+the Cholesky factor of each precision, which ``load_state`` skips. This
+is how our Go package pulls from an agent without Python (see :doc:`go`). A
 learner that overrides ``sample`` is saved without it.
 
 A learner's state describes its posterior, not the class: a ``family``

@@ -14,6 +14,7 @@ you need to know your decisions are close to optimal at all times.
    :doc:`decay <howto/decay>`, :doc:`reward functions <howto/reward-functions>`,
    :doc:`delayed rewards <howto/delayed-rewards>`,
    :doc:`production deployment <howto/production>`,
+   :doc:`serving from Go <howto/go>`,
    :doc:`sparse features <howto/sparse>`.
 
 **Explanation**

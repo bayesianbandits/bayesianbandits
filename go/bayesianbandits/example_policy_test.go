@@ -7,7 +7,7 @@ import (
 	"github.com/bayesianbandits/bayesianbandits/go/bayesianbandits"
 )
 
-// explorer is EpsilonGreedy with an epsilon for each context of a pull.
+// explorer lets us use a different epsilon for each visitor in a single pull.
 type explorer []float64
 
 func (explorer) SamplesNeeded() int { return 1000 }
@@ -18,6 +18,8 @@ func (e explorer) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]i
 	}
 	var picks [][]int
 	for i, epsilon := range e {
+		// We'll pass EpsilonGreedy the draws for all the arms, but
+		// only for visitor i, so we can use that visitor's epsilon.
 		context := make([][][]float64, len(samples))
 		for arm := range samples {
 			context[arm] = samples[arm][i : i+1]
@@ -31,26 +33,26 @@ func (e explorer) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]i
 	return picks, nil
 }
 
-// A policy of your own gets all contexts of a pull at once.
+// ExamplePolicy varies how often we explore depending on whether we've
+// seen a visitor before.
+//
+// Suppose we'd like to pick an ad at random for new visitors and show
+// regulars the ad with the higher estimated click-through rate. Since
+// our policy gets all the contexts in a pull at once, we can give it an
+// epsilon for each visitor in the same order.
 func ExamplePolicy() {
-	features := func(_ string, prices []float64) ([]bayesianbandits.Row, error) {
-		rows := make([]bayesianbandits.Row, len(prices))
-		for i, price := range prices {
-			rows[i].Values = []float64{price}
-		}
-		return rows, nil
-	}
-	agent, err := bayesianbandits.LoadLipschitzContextualAgent("../../conformance/models/agent-lipschitz-gamma.safetensors", bayesianbandits.NewThompsonSampling(), features)
+	agent, err := bayesianbandits.LoadContextualAgent[string]("testdata/ads.safetensors", bayesianbandits.NewThompsonSampling())
 	if err != nil {
 		panic(err)
 	}
-	rng := rand.New(rand.NewPCG(1, 2)) // for the same output every time
-	customers := []string{"regular", "regular", "new", "new", "new"}
-	explore := explorer{0, 0, 1, 1, 1}
-	prices, err := agent.WithRand(rng).WithPolicy(explore).Pull(customers)
+	onPhone := bayesianbandits.Row{Values: []float64{1, 1}}
+	visitors := []bayesianbandits.Row{onPhone, onPhone, onPhone, onPhone, onPhone}
+	explore := explorer{0, 0, 1, 1, 1} // two regulars followed by three new visitors
+	rng := rand.New(rand.NewPCG(1, 2)) // so we can reproduce the output
+	ads, err := agent.WithRand(rng).WithPolicy(explore).Pull(visitors)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(prices)
-	// Output: [1 1 2 1 3]
+	fmt.Println(ads)
+	// Output: [discount discount adventure discount adventure]
 }

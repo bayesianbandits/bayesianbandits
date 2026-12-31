@@ -11,6 +11,8 @@ Changelog
   safetensors file and read it back, with the new ``safetensors`` extra.
   The file also holds what a program in another language needs to draw
   from the model. See :doc:`/howto/production` (#333, #342)
+- A Go package loads the file that ``save_state`` writes and pulls from the
+  agent without Python. See :doc:`/howto/go` (#343)
 
 **Bug fixes**
 
