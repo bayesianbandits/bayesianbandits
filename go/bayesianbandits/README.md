@@ -46,6 +46,7 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `agent.pull(X, top_k=3)` | `agent.PullTopK(contexts, 3)` |
 | `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(contexts)` |
 | `agent.pull_with_probabilities(X, top_k=3)` | `agent.PullTopKWithProbabilities(contexts, 3)` |
+| `agent.policy = policy` | `agent.WithPolicy(policy)`, a copy that shares the models. A `Policy` of your own needs `SamplesNeeded` and `Select`, and `SelectWithProbabilities` only for probabilities |
 | `batch_reward_function`, `Arm(token, reward_function)` | `agent.WithReward(reward)` |
 | `random_seed` | `agent.WithRand(rng)`, for tests. The picks are not those of Python's seed |
 | `[arm.action_token for arm in agent.arms]` | `agent.Tokens()`, also the order of the probabilities |

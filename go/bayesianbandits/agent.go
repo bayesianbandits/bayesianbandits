@@ -98,6 +98,14 @@ func (a *Agent[T]) Tokens() []T { return a.arms.Tokens() }
 // Learner is an arm's learner, or nil if no arm has that token.
 func (a *Agent[T]) Learner(token T) *Learner { return a.arms.Learner(token) }
 
+// WithPolicy is this agent with another policy, for a single pull say. The agent
+// itself stays as it is, and both share the models. A pull checks the settings.
+func (a *Agent[T]) WithPolicy(policy Policy) *Agent[T] {
+	next := *a
+	next.arms = a.arms.WithPolicy(policy)
+	return &next
+}
+
 // WithReward is this agent with a reward function, or with none for nil. The
 // agent itself stays as it is. The context that the reward function is given
 // is a row that holds 1.
@@ -241,6 +249,14 @@ func (a *ContextualAgent[T]) at(contexts []Row) []*posterior {
 	return out
 }
 
+// WithPolicy is this agent with another policy, for a single pull say. The agent
+// itself stays as it is, and both share the models. A pull checks the settings.
+func (a *ContextualAgent[T]) WithPolicy(policy Policy) *ContextualAgent[T] {
+	next := *a
+	next.policy = policy
+	return &next
+}
+
 // WithReward is this agent with a reward function, or with none for nil. The
 // agent itself stays as it is.
 func (a *ContextualAgent[T]) WithReward(reward Reward[Row, T]) *ContextualAgent[T] {
@@ -358,6 +374,14 @@ func (a *LipschitzContextualAgent[C, T]) Tokens() []T { return slices.Clone(a.to
 func (a *LipschitzContextualAgent[C, T]) Learner() *Learner {
 	learner := *a.learner
 	return &learner
+}
+
+// WithPolicy is this agent with another policy, for a single pull say. The agent
+// itself stays as it is, and both share the models. A pull checks the settings.
+func (a *LipschitzContextualAgent[C, T]) WithPolicy(policy Policy) *LipschitzContextualAgent[C, T] {
+	next := *a
+	next.policy = policy
+	return &next
 }
 
 // WithReward is this agent with a reward function, or with none for nil. The
@@ -491,13 +515,8 @@ func newChooser[C any, T comparable](texts []json.RawMessage, policy Policy) (ch
 	if reflect.TypeFor[T]().Kind() == reflect.Pointer {
 		return c, fmt.Errorf("arm tokens cannot be a %v, since no two pointers are equal", reflect.TypeFor[T]())
 	}
-	if policy == nil {
-		return c, errors.New("no policy given")
-	}
-	if p, ok := policy.(interface{ check() error }); ok {
-		if err := p.check(); err != nil {
-			return c, err
-		}
+	if err := checkPolicy(policy); err != nil {
+		return c, err
 	}
 	if len(texts) == 0 {
 		return c, errors.New("the agent has no arms")
@@ -529,6 +548,12 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 	if len(contexts) == 0 {
 		return nil, nil, errors.New("bayesianbandits: no contexts to pull for")
 	}
+	if err := checkPolicy(c.policy); err != nil {
+		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
+	}
+	if _, ok := c.policy.(ProbabilityPolicy); probabilities && !ok {
+		return nil, nil, fmt.Errorf("bayesianbandits: no probabilities, since %T has no SelectWithProbabilities", c.policy)
+	}
 	size := c.policy.SamplesNeeded()
 	if size < 1 {
 		return nil, nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
@@ -538,10 +563,10 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
 	}
 	p := &pull[C, T]{chooser: c, topK: max(k, 0), probabilities: probabilities, chance: chance, rng: from(c.rng).Rand}
-	// Nothing compares contexts, so they take turns, except that a single draw is
-	// one for all, as in Python.
+	// The policies here don't compare contexts, so for those they take turns, except
+	// that a single draw is one for all, as in Python.
 	group := len(contexts)
-	if size > 1 || probabilities {
+	if builtIn(c.policy) && (size > 1 || probabilities) {
 		group = c.group(at, len(contexts), size)
 	}
 	var samples [][][]float64
@@ -559,7 +584,7 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 		last := min(first+group, len(contexts))
 		posteriors, own := at(first, last), make([][][]float64, len(samples))
 		for arm, rows := range samples {
-			own[arm] = rows[first:last:last]
+			own[arm] = rows[first:last]
 		}
 		if size > 1 {
 			if own, err = p.draw(posteriors, contexts[first:last], first, size, &p.first); err != nil {
@@ -580,11 +605,8 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 // and alone there are fewer rows to find a root for, so it is one of the two.
 func (c *chooser[C, T]) group(at scorer, contexts, size int) int {
 	draws := size
-	if size == 1 { // for a policy that asks for more, in batches
-		size, draws = fewestDraws, 1000
-		if p, ok := c.policy.(interface{ extraDraws() int }); ok {
-			draws = p.extraDraws()
-		}
+	if p, ok := c.policy.(interface{ extraDraws() int }); ok { // it asks for more, in batches
+		size, draws = fewestDraws, p.extraDraws()
 	}
 	most := min(contexts, max(1, drawCells/len(c.tokens)/size))
 	if most == 1 {
@@ -677,7 +699,7 @@ func (p *pull[C, T]) decide(posteriors []*posterior, contexts []C, first int, sa
 	var chances [][][]float64
 	var err error
 	if p.probabilities {
-		picks, chances, err = p.policy.SelectWithProbabilities(samples, p.rng, func(size int) ([][][]float64, error) {
+		picks, chances, err = p.policy.(ProbabilityPolicy).SelectWithProbabilities(samples, p.rng, func(size int) ([][][]float64, error) {
 			if size < 1 {
 				return nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
 			}

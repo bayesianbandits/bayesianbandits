@@ -57,7 +57,7 @@ type decision struct {
 }
 
 // build makes a case's policy. A parameter the Go policy does not have fails.
-func build(t testing.TB, name string, text json.RawMessage) Policy {
+func build(t testing.TB, name string, text json.RawMessage) ProbabilityPolicy {
 	read := func(parameters any) {
 		decoder := json.NewDecoder(bytes.NewReader(text))
 		decoder.DisallowUnknownFields()

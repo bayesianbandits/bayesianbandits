@@ -213,6 +213,12 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"classes and rows the other way round", "learner.go", "copy(row[r*k:], draws[d*k:(d+1)*k])", "for c, x := range draws[d*k : (d+1)*k] {\nrow[c*p.rows+r] = x\n}"},
 	{"later blocks of draws over the first", "learner.go", "some := out[first:min(first+block, size)]", "some := out[:min(block, size-first)]"},
 	{"probabilities of the first context for all", "agent.go", "append(table, chances...)", "append(table, append(table, chances...)[0])"},
+	{"own policy: given a pull in pieces", "agent.go", "if builtIn(c.policy) && (size > 1 || probabilities) {", "if size > 1 || probabilities {"},
+	{"own policy: taken for the one it embeds", "policy.go", "\tswitch policy.(type) {", "\tif _, ok := policy.(interface{ check() error }); ok {\n\t\treturn true\n\t}\n\tswitch policy.(type) {"},
+	{"own policy: pointer to one here taken for the caller's", "policy.go", ",\n\t\t*ThompsonSampling, *EpsilonGreedy, *UpperConfidenceBound, *EXP3A, *InformationDirectedSampling:", ":"},
+	{"new policy not checked", "agent.go", "if err := checkPolicy(c.policy); err != nil {", "if err := error(nil); err != nil {"},
+	{"policy of one request given to all", "agent.go", "LipschitzContextualAgent[C, T] {\n\tnext := *a\n\tnext.policy = policy\n\treturn &next", "LipschitzContextualAgent[C, T] {\n\ta.policy = policy\n\treturn a"},
+	{"policy of one request given to an agent for all", "agent.go", "Agent[T] {\n\tnext := *a\n\tnext.arms = a.arms.WithPolicy(policy)\n\treturn &next", "Agent[T] {\n\ta.arms = a.arms.WithPolicy(policy)\n\treturn a"},
 	{"contexts kept together for many draws", "agent.go", "drawCells/len(c.tokens)/size", "drawCells/len(c.tokens)"},
 	{"contexts together at any cost", "agent.go", "apart*most > cost(0, most)*few", "apart > 0"},
 	{"contexts apart at any cost", "agent.go", "apart*most > cost(0, most)*few", "false"},
@@ -220,9 +226,8 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"every context at the first one's cost", "agent.go", "cost(context, context+1)", "cost(0*context, 1)"},
 	{"contexts for the cost at even steps", "agent.go", "i * (most - 1) / (few - 1)", "i * most / few"},
 	{"cost of some contexts for all", "agent.go", "apart*most > cost(0, most)*few", "apart > cost(0, most)"},
-	{"cost of 1000 draws for any policy", "agent.go", "draws = p.extraDraws()", "_ = p"},
-	{"the first context's draw for all", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[:last-first]"},
-	{"group that runs into the next", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[first:last]"},
+	{"cost of 1000 draws for any policy", "agent.go", "fewestDraws, p.extraDraws()", "fewestDraws, 1000+0*p.extraDraws()"},
+	{"the first context's draw for all", "agent.go", "own[arm] = rows[first:last]", "own[arm] = rows[:last-first]"},
 	{"shared draw replaced", "agent.go", "\t\tif size > 1 {\n\t\t\tif own, err", "\t\tif size > 0 {\n\t\t\tif own, err"},
 	{"posterior of the first context for all", "agent.go", "own := at(first, last)", "own := at(0, last-first)"},
 	{"rows of the first contexts for every group", "agent.go", "return a.at(contexts[first:last]) }", "return a.at(contexts[:last-first]) }"},
@@ -305,7 +310,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"defaults: a setting that changes nothing", "exp3a.go", "p.gamma = gamma", "_ = gamma"},
 	{"settings: not checked", "policy.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
 	{"settings: not checked for ThompsonSampling", "thompson_sampling.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
-	{"settings: not checked when loading", "agent.go", "if err := p.check(); err != nil {", "if err := p.check(); false {"},
+	{"settings: not checked when loading", "agent.go", "if err := checkPolicy(policy); err != nil {", "if err := checkPolicy(policy); false {"},
 	{"settings: no samples", "policy.go", "if n < 1 {", "if n < 0 {"},
 
 	// these are in shortcuts for sizes that the cases don't have
@@ -350,6 +355,8 @@ func TestMistakesAreCaught(t *testing.T) {
 				test = "Test(FastPaths|QuantileOf.*|ThompsonSamplingDraws.*|SampleIsWhole)"
 			case strings.HasPrefix(m.name, "contexts: "):
 				test = "Test(Contexts|ManyContexts|ThompsonSamplingDraws.*|BadInput)"
+			case strings.HasPrefix(m.name, "own policy: "):
+				test = "TestOwnPolicyHasTheWholePull"
 			case strings.HasPrefix(m.name, "defaults: "):
 				test = "Test(Cases|Defaults)"
 			case strings.HasPrefix(m.name, "settings: "):
