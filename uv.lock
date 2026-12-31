@@ -128,7 +128,7 @@ requires-dist = [
     { name = "safetensors", marker = "extra == 'safetensors'", specifier = ">=0.4.4" },
     { name = "scikit-learn", specifier = ">=1.7.2" },
     { name = "scikit-sparse", marker = "extra == 'cholmod'", specifier = ">=0.5.1,<0.6" },
-    { name = "scipy", specifier = ">=1.14.0" },
+    { name = "scipy", specifier = ">=1.15" },
     { name = "typing-extensions", specifier = ">=4.8.0" },
 ]
 provides-extras = ["cholmod", "safetensors"]
