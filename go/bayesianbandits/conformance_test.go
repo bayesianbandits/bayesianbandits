@@ -65,47 +65,41 @@ func build(t testing.TB, name string, text json.RawMessage) Policy {
 			t.Fatal(err)
 		}
 	}
-	var policy Policy
-	var err error
 	switch name {
 	case "ThompsonSampling":
 		var p struct {
-			PropensitySamples int `json:"propensity_samples"`
+			N int `json:"propensity_samples"`
 		}
 		read(&p)
-		policy, err = NewThompsonSampling(p.PropensitySamples)
+		return NewThompsonSampling().WithPropensitySamples(p.N)
 	case "UpperConfidenceBound":
 		var p struct {
 			Alpha   float64
 			Samples int
 		}
 		read(&p)
-		policy, err = NewUpperConfidenceBound(p.Alpha, p.Samples)
+		return NewUpperConfidenceBound().WithAlpha(p.Alpha).WithSamples(p.Samples)
 	case "EpsilonGreedy":
 		var p struct {
 			Epsilon float64
 			Samples int
 		}
 		read(&p)
-		policy, err = NewEpsilonGreedy(p.Epsilon, p.Samples)
+		return NewEpsilonGreedy().WithEpsilon(p.Epsilon).WithSamples(p.Samples)
 	case "EXP3A":
 		var p struct {
 			Gamma, Eta float64
 			Samples    int
 		}
 		read(&p)
-		policy, err = NewEXP3A(p.Gamma, p.Eta, p.Samples)
+		return NewEXP3A().WithGamma(p.Gamma).WithEta(p.Eta).WithSamples(p.Samples)
 	case "InformationDirectedSampling":
 		var p struct{ Samples int }
 		read(&p)
-		policy, err = NewInformationDirectedSampling(p.Samples)
-	default:
-		t.Fatalf("no Go policy called %s", name)
+		return NewInformationDirectedSampling().WithSamples(p.Samples)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return policy
+	t.Fatalf("no Go policy called %s", name)
+	return nil
 }
 
 // replay hands out a case's decisions, checking what is asked of each.

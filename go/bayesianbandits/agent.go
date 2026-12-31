@@ -4,36 +4,38 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 )
 
-// A Reward turns posterior draws into rewards, as Python's
-// batch_reward_function does. samples[arm][context][draw] is the expected
-// reward, such as the chance of a click, of tokens[arm] in contexts[context].
-// The result has a number for each of those, and can be samples itself, changed
-// in place. A pull can ask for more draws after the first, and may write them
-// over samples: copy what has to last longer, and return a table that no other
-// call changes.
+// A Reward turns the posterior draws of every arm in one context into rewards,
+// by changing them in place. draws[i][j] is the expected reward, such as the
+// chance of a click, of arms[i] in draw j. The arms are always in the order of
+// the agent's Tokens.
 //
 // A Dirichlet classifier's draw is a probability for each class, that of class c
-// in samples[arm][context][draw*n+c] with n classes. To leave one number for
-// each draw, write them at the start and return that part.
+// in draws[i][j*n+c] with n classes. To leave one number for each draw, write
+// them at the start and shorten the row to those: draws[i] = draws[i][:m].
 //
-// A draw covers every arm and context, so a reward can depend on the others in
-// the same draw. It must not depend on other draws, whose number varies.
+// A draw covers every arm, so a reward can depend on the others in the same
+// draw. It must not depend on other draws, whose number varies: a pull can call
+// it several times for a context, with different draws. They belong to the pull,
+// so write into its rows, and copy what has to last longer.
 //
 // A reward of -Inf rules an arm out: ThompsonSampling and UpperConfidenceBound
 // choose it only when no other with finite rewards is left, so ask for no more
-// arms than that. The other policies explore, so they can still choose it.
-type Reward[C any, T comparable] func(samples [][][]float64, tokens []T, contexts []C) ([][][]float64, error)
+// arms than that. EpsilonGreedy and EXP3A explore, so they can still choose it.
+// InformationDirectedSampling leaves out a draw in which any reward is infinite,
+// so for that one give the arm a finite reward below all others.
+type Reward[C any, T comparable] func(context C, arms []T, draws [][]float64) error
 
-// An ArmFeaturizer makes the features of every arm in every context, as the
-// transform of Python's does: first the rows of tokens[0], one for each
-// context, then those of tokens[1], and so on. The rows have to stay as they are
-// until the pull is over, so return some that no other call changes.
-type ArmFeaturizer[C any, T comparable] func(contexts []C, tokens []T) ([]Row, error)
+// An ArmFeaturizer makes the features of every arm in one context: row i is for
+// arms[i]. The arms are always in the order of the agent's Tokens, so what is
+// the same in every context can be worked out once and kept in that order. The
+// features have to stay as they are until the pull is over.
+type ArmFeaturizer[C any, T comparable] func(context C, arms []T) ([]Row, error)
 
 // An Agent chooses among arms that each have their own learner and no context.
 // An agent never changes, so any number of goroutines can share one, except one
@@ -50,9 +52,18 @@ type Agent[T comparable] struct {
 // and to WithReward. It refuses arms whose learners have pipeline steps, which
 // are not in the file either. Errors say which file they are about.
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
+	return load(path, agentBuilder[T](policy))
+}
+
+// ReadAgent is LoadAgent for a file that is somewhere else, as ReadLearner is.
+func ReadAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*Agent[T], error) {
+	return read(r, size, agentBuilder[T](policy))
+}
+
+func agentBuilder[T comparable](policy Policy) builder[Agent[T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
 		return newAgent[T](file, state, serving, policy)
-	})
+	}
 }
 
 // noContext is what Python gives the learners of an Agent.
@@ -65,11 +76,11 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 	}
 	for i, learner := range arms.learners {
 		if learner.steps {
-			return nil, fmt.Errorf("arm %v has pipeline steps, which are not in the file: use LoadContextualAgent, and pull with the row they make of a 1", arms.tokens[i])
+			return nil, fmt.Errorf("arm %v has pipeline steps, which are not in the file: make it a ContextualAgent, and pull with the row they make of a 1", arms.tokens[i])
 		}
 	}
 	if err := arms.check(noContext()); err != nil {
-		return nil, fmt.Errorf("for an agent whose learners have more than one feature, use LoadContextualAgent: %w", err)
+		return nil, fmt.Errorf("an agent whose learners have more than one feature has to be a ContextualAgent: %w", err)
 	}
 	posteriors := arms.at(noContext())
 	for _, p := range posteriors {
@@ -89,8 +100,8 @@ func (a *Agent[T]) Tokens() []T { return a.arms.Tokens() }
 func (a *Agent[T]) Learner(token T) *Learner { return a.arms.Learner(token) }
 
 // WithReward is this agent with a reward function, or with none for nil. The
-// agent itself stays as it is. The reward function is given one context, a row
-// that holds 1.
+// agent itself stays as it is. The context that the reward function is given
+// is a row that holds 1.
 func (a *Agent[T]) WithReward(reward Reward[Row, T]) *Agent[T] {
 	next := *a
 	next.arms = a.arms.WithReward(reward)
@@ -156,9 +167,19 @@ type ContextualAgent[T comparable] struct {
 // steps are not in the file: contexts are the rows they make, which have to be
 // the same for every arm.
 func LoadContextualAgent[T comparable](path string, policy Policy) (*ContextualAgent[T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
+	return load(path, contextualBuilder[T](policy))
+}
+
+// ReadContextualAgent is LoadContextualAgent for a file that is somewhere else,
+// as ReadLearner is.
+func ReadContextualAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*ContextualAgent[T], error) {
+	return read(r, size, contextualBuilder[T](policy))
+}
+
+func contextualBuilder[T comparable](policy Policy) builder[ContextualAgent[T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
 		return newContextualAgent[T](file, state, serving, policy)
-	})
+	}
 }
 
 func newContextualAgent[T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy) (*ContextualAgent[T], error) {
@@ -290,9 +311,19 @@ type LipschitzContextualAgent[C any, T comparable] struct {
 // Its arm featurizer is not in the file, so that is given here too. Nor are
 // pipeline steps, which have to be part of it.
 func LoadLipschitzContextualAgent[C any, T comparable](path string, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[C, T], error) {
+	return load(path, lipschitzBuilder(policy, featurize))
+}
+
+// ReadLipschitzContextualAgent is LoadLipschitzContextualAgent for a file that
+// is somewhere else, as ReadLearner is.
+func ReadLipschitzContextualAgent[C any, T comparable](r io.ReaderAt, size int64, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
+	return read(r, size, lipschitzBuilder(policy, featurize))
+}
+
+func lipschitzBuilder[C any, T comparable](policy Policy, featurize ArmFeaturizer[C, T]) builder[LipschitzContextualAgent[C, T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[C, T], error) {
 		return newLipschitzContextualAgent(file, state, serving, policy, featurize)
-	})
+	}
 }
 
 func newLipschitzContextualAgent[C any, T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
@@ -381,15 +412,19 @@ func (a *LipschitzContextualAgent[C, T]) pull(contexts []C, k int, probabilities
 	return a.choose(contexts, func() (scorer, error) { return a.prepare(contexts) }, k, from(a.rng), probabilities)
 }
 
-// prepare makes the features, once for all contexts since one's can depend on
-// the others.
 func (a *LipschitzContextualAgent[C, T]) prepare(contexts []C) (scorer, error) {
-	rows, err := a.featurize(contexts, a.Tokens())
-	if err != nil {
-		return nil, fmt.Errorf("arm featurizer: %w", err)
-	}
-	if len(rows) != len(a.tokens)*len(contexts) {
-		return nil, fmt.Errorf("the arm featurizer returned %d rows for %d arms and %d contexts", len(rows), len(a.tokens), len(contexts))
+	rows := make([]Row, len(a.tokens)*len(contexts)) // arm by arm, as a scorer has them
+	for i, context := range contexts {
+		own, err := a.featurize(context, a.Tokens())
+		if err != nil {
+			return nil, fmt.Errorf("arm featurizer, context %d: %w", i, err)
+		}
+		if len(own) != len(a.tokens) {
+			return nil, fmt.Errorf("the arm featurizer returned %d rows for %d arms in context %d", len(own), len(a.tokens), i)
+		}
+		for arm, row := range own {
+			rows[arm*len(contexts)+i] = row
+		}
 	}
 	if bad := a.learner.check(rows); bad != nil {
 		return nil, fmt.Errorf("the row of context %d for arm %v %s", bad.row%len(contexts), a.tokens[bad.row/len(contexts)], bad.what)
@@ -418,7 +453,7 @@ func readAgent(state, serving json.RawMessage) (s, block agentPart, err error) {
 		return s, block, err
 	}
 	if s.Arms == nil {
-		return s, block, errors.New("holds one learner, not an agent, so use LoadLearner")
+		return s, block, errors.New("holds one learner, not an agent")
 	}
 	if s.V != 1 || block.V != 1 {
 		return s, block, fmt.Errorf("agent version %d with serving data version %d, and this release of the Go module reads version 1", s.V, block.V)
@@ -460,6 +495,11 @@ func newChooser[C any, T comparable](texts []json.RawMessage, policy Policy) (ch
 	if policy == nil {
 		return c, errors.New("no policy given")
 	}
+	if p, ok := policy.(interface{ check() error }); ok {
+		if err := p.check(); err != nil {
+			return c, err
+		}
+	}
 	if len(texts) == 0 {
 		return c, errors.New("the agent has no arms")
 	}
@@ -499,20 +539,20 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 		return nil, nil, fmt.Errorf("bayesianbandits: %w", err)
 	}
 	p := &pull[C, T]{chooser: c, topK: max(k, 0), probabilities: probabilities, chance: chance, rng: from(c.rng).Rand}
-	// Only a reward function can compare contexts. Without one they take turns,
-	// except that a single draw is still one for all, as in Python.
+	// Nothing compares contexts, so they take turns, except that a single draw is
+	// one for all, as in Python.
 	group := len(contexts)
-	if c.reward == nil && (size > 1 || probabilities) {
+	if size > 1 || probabilities {
 		group = c.group(at, len(contexts), size)
 	}
 	var samples [][][]float64
 	if size == 1 || group == len(contexts) {
 		posteriors := at(0, len(contexts))
-		if samples, err = p.draw(posteriors, contexts, size, &p.first); err != nil {
+		if samples, err = p.draw(posteriors, contexts, 0, size, &p.first); err != nil {
 			return nil, nil, err
 		}
 		if group == len(contexts) {
-			return p.decide(posteriors, contexts, samples)
+			return p.decide(posteriors, contexts, 0, samples)
 		}
 	}
 	slates, table := make([][]T, 0, len(contexts)), make([][][]float64, 0, len(contexts))
@@ -523,11 +563,11 @@ func (c *chooser[C, T]) choose(contexts []C, prepare func() (scorer, error), k i
 			own[arm] = rows[first:last:last]
 		}
 		if size > 1 {
-			if own, err = p.draw(posteriors, contexts[first:last], size, &p.first); err != nil {
+			if own, err = p.draw(posteriors, contexts[first:last], first, size, &p.first); err != nil {
 				return nil, nil, err
 			}
 		}
-		some, chances, err := p.decide(posteriors, contexts[first:last], own)
+		some, chances, err := p.decide(posteriors, contexts[first:last], first, own)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -543,8 +583,8 @@ func (c *chooser[C, T]) group(at scorer, contexts, size int) int {
 	draws := size
 	if size == 1 { // for a policy that asks for more, in batches
 		size, draws = fewestDraws, 1000
-		if p, ok := c.policy.(*ThompsonSampling); ok {
-			draws = p.propensitySamples
+		if p, ok := c.policy.(interface{ extraDraws() int }); ok {
+			draws = p.extraDraws()
 		}
 	}
 	most := min(contexts, max(1, drawCells/len(c.tokens)/size))
@@ -583,12 +623,11 @@ type buffer struct {
 	cells   []float64
 	rows    [][]float64
 	samples [][][]float64
-	capped  [][]float64 // what a reward function made of them
-	rewards [][][]float64
 }
 
-// draw makes size rewards of every arm in some contexts.
-func (p *pull[C, T]) draw(posteriors []*posterior, contexts []C, size int, b *buffer) ([][][]float64, error) {
+// draw makes size rewards of every arm in some contexts, which are those of the
+// pull from first on.
+func (p *pull[C, T]) draw(posteriors []*posterior, contexts []C, first, size int, b *buffer) ([][][]float64, error) {
 	numbers := 0 // in one draw
 	for _, q := range posteriors {
 		numbers += q.rows * q.outputs
@@ -615,34 +654,26 @@ func (p *pull[C, T]) draw(posteriors []*posterior, contexts []C, size int, b *bu
 		}
 		return b.samples, nil
 	}
-	rewards, err := p.reward(b.samples, slices.Clone(p.tokens), contexts) // or it could change the agent's
-	if err != nil {
-		return nil, fmt.Errorf("bayesianbandits: reward function: %w", err)
-	}
-	if len(rewards) != len(p.tokens) {
-		return nil, fmt.Errorf("bayesianbandits: the reward function returned %d arms, not %d", len(rewards), len(p.tokens))
-	}
-	// The table is the reward function's, and may be shared. In this one, appending
-	// to a row cannot write over another.
-	b.capped = slices.Grow(b.capped[:0], len(p.tokens)*len(contexts))
-	b.rewards = slices.Grow(b.rewards[:0], len(p.tokens))
-	for i, rows := range rewards {
-		if len(rows) != len(contexts) {
-			return nil, fmt.Errorf("bayesianbandits: the reward function returned %d contexts for arm %v, not %d", len(rows), p.tokens[i], len(contexts))
+	draws := make([][]float64, len(p.tokens))
+	for i, context := range contexts {
+		for arm, rows := range b.samples {
+			draws[arm] = rows[i]
 		}
-		for _, row := range rows {
+		if err := p.reward(context, slices.Clone(p.tokens), draws); err != nil {
+			return nil, fmt.Errorf("bayesianbandits: reward function, context %d: %w", first+i, err)
+		}
+		for arm, row := range draws {
 			if len(row) != size {
-				return nil, fmt.Errorf("bayesianbandits: the reward function returned %d numbers for arm %v, not one for each of %d draws", len(row), p.tokens[i], size)
+				return nil, fmt.Errorf("bayesianbandits: the reward function left %d numbers for arm %v in context %d, not one for each of %d draws", len(row), p.tokens[arm], first+i, size)
 			}
-			b.capped = append(b.capped, slices.Clip(row))
+			b.samples[arm][i] = slices.Clip(row) // or appending could write over another
 		}
-		b.rewards = append(b.rewards, slices.Clip(b.capped[i*len(contexts):]))
 	}
-	return b.rewards, nil
+	return b.samples, nil
 }
 
 // decide lets the policy choose in some contexts, and checks what it says.
-func (p *pull[C, T]) decide(posteriors []*posterior, contexts []C, samples [][][]float64) ([][]T, [][][]float64, error) {
+func (p *pull[C, T]) decide(posteriors []*posterior, contexts []C, first int, samples [][][]float64) ([][]T, [][][]float64, error) {
 	var picks [][]int
 	var chances [][][]float64
 	var err error
@@ -651,7 +682,7 @@ func (p *pull[C, T]) decide(posteriors []*posterior, contexts []C, samples [][][
 			if size < 1 {
 				return nil, fmt.Errorf("bayesianbandits: the policy asked for %d draws", size)
 			}
-			return p.draw(posteriors, contexts, size, &p.more)
+			return p.draw(posteriors, contexts, first, size, &p.more)
 		}, p.topK)
 	} else {
 		picks, err = p.policy.Select(samples, p.rng, p.topK)

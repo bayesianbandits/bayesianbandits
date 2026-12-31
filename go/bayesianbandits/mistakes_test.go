@@ -19,7 +19,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"slate longer than the arms", "policy.go", "return min(max(topK, 1), len(samples)), nil", "return max(topK, 1), nil"},
 
 	{"deciding draw not counted", "thompson_sampling.go", "addPicks(wins[i], slate, 1)", "addPicks(wins[i], slate, 0)"},
-	{"counts over one draw too few", "thompson_sampling.go", "float64(p.propensitySamples + 1)", "float64(p.propensitySamples)"},
+	{"counts over one draw too few", "thompson_sampling.go", "float64(extra + 1)", "float64(extra)"},
 	{"bar for the first slot, not the last", "thompson_sampling.go", "bar[i] = top[len(top)-1].score", "bar[i] = top[0].score"},
 	{"draws without enough scores skipped", "thompson_sampling.go", "addPicks(wins, rankDraw(draws, i, c.slots), 1)", ""},
 	{"last extra draw skipped", "thompson_sampling.go", "left > 0; left -= batch", "left > 1; left -= batch"},
@@ -31,7 +31,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"arm skipped that could just win", "upper_confidence_bound.go", "return within <= limit", "return within < limit"},
 	{"arm with NaN skipped", "upper_confidence_bound.go", "if x <= bar {", "if !(x > bar) {"},
 	{"caller's draws reordered", "upper_confidence_bound.go", "copy(scratch, row)", "scratch = row"},
-	{"wrong number of draws asked for", "upper_confidence_bound.go", "return p.samples }", "return 1 }"},
+	{"wrong number of draws asked for", "upper_confidence_bound.go", "SamplesNeeded() int { return p.samples }", "SamplesNeeded() int { return 1 }"},
 	{"NaN moved with the smallest", "upper_confidence_bound.go", "if v < pivot {", "if !(v >= pivot) {"},
 	{"NaN above the quantile ignored", "upper_confidence_bound.go", "if !(v > b) {", "if v < b || b != b {"},
 
@@ -40,7 +40,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"explores one arm of a slate", "epsilon_greedy.go", "picks = rng.choose(arms, slots)", "picks[0] = rng.integer(arms)"},
 
 	{"draw counted twice in a mean", "policy.go", "h += x[7]", "h += x[6]"},
-	{"no eta", "exp3a.go", "math.Exp(p.eta * gap)", "math.Exp(gap)"},
+	{"no eta", "exp3a.go", "math.Exp(p.eta * gap)", "math.Exp(0*p.eta + gap)"},
 	{"overflowed best arm", "exp3a.go", "if mean != best {", "if true {"},
 	{"NaN mean kept", "exp3a.go", "weights[arm] = math.Inf(-1)", "weights[arm] = mean"},
 	{"gamma added, not mixed", "exp3a.go", "weights[arm]*(1-p.gamma)/total", "weights[arm]/total"},
@@ -182,9 +182,22 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"pipeline of the first arm only", "agent.go", "if learner.steps {", "if learner.steps && i == 0 {"},
 	{"no reward for the deciding draw", "agent.go", "if p.reward == nil {", "if p.reward == nil || size == p.policy.SamplesNeeded() {"},
 	{"no reward for later draws", "agent.go", "if p.reward == nil {", "if p.reward == nil || size != p.policy.SamplesNeeded() {"},
-	{"reward's result ignored", "agent.go", "rewards, err := p.reward(", "rewards := b.samples\n\t_, err := p.reward("},
-	{"deciding draws overwritten", "agent.go", "size, &p.more)", "size, &p.first)"},
-	{"rewards for some arms accepted", "agent.go", "if len(rewards) != len(p.tokens) {", "if false {"},
+	{"reward's shorter row ignored", "agent.go", "b.samples[arm][i] = slices.Clip(row)", "_ = slices.Clip(row)"},
+	{"arm's rewards that run into the next", "agent.go", "slices.Clip(row) // or", "row // or"},
+	{"rewards of the first context for all", "agent.go", "draws[arm] = rows[i]", "draws[arm] = rows[0*i]"},
+	{"reward given the first context for all", "agent.go", "for i, context := range contexts {\n\t\tfor arm", "for i, context := range contexts {\n\t\tcontext = contexts[0]\n\t\tfor arm"},
+	{"reward that changes the arms", "agent.go", "slices.Clone(p.tokens), draws)", "p.tokens, draws)"},
+	{"reward's error with the context's place in its group", "agent.go", "reward function, context %d: %w\", first+i", "reward function, context %d: %w\", i"},
+	{"later draws' errors with the context's place in its group", "agent.go", "contexts, first, size, &p.more)", "contexts, 0, size, &p.more)"},
+	{"first draws' errors with the context's place in its group", "agent.go", "contexts[first:last], first, size, &p.first)", "contexts[first:last], 0, size, &p.first)"},
+	{"reward function's error ignored", "agent.go", "if err := p.reward(context, slices.Clone(p.tokens), draws); err != nil {", "if err := p.reward(context, slices.Clone(p.tokens), draws); false {"},
+	{"featurizer given the first context for all", "agent.go", "for i, context := range contexts {\n\t\town", "for i, context := range contexts {\n\t\tcontext = contexts[0]\n\t\town"},
+	{"featurizer that changes the arms", "agent.go", "a.featurize(context, a.Tokens())", "a.featurize(context, a.tokens)"},
+	{"featurizer's error lost", "agent.go", "arm featurizer, context %d: %w", "arm featurizer, context %d: %v"},
+	{"rows too many", "agent.go", "if len(own) != len(a.tokens) {", "if len(own) < len(a.tokens) {"},
+	{"row missing", "agent.go", "if len(own) != len(a.tokens) {", "if len(own) > len(a.tokens) {"},
+	{"rows context by context", "agent.go", "rows[arm*len(contexts)+i] = row", "rows[i*len(a.tokens)+arm] = row"},
+	{"deciding draws overwritten", "agent.go", "first, size, &p.more)", "first, size, &p.first)"},
 	{"rewards of another length accepted", "agent.go", "if len(row) != size {", "if false {"},
 	{"policy that wants no draws", "agent.go", "size := c.policy.SamplesNeeded()\n\tif size < 1 {", "size := c.policy.SamplesNeeded()\n\tif false {"},
 	{"every slot given the first pick", "agent.go", "slates[i][slot] = p.tokens[arm]", "slates[i][slot] = p.tokens[slate[0]+0*arm]"},
@@ -193,7 +206,6 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"classes and rows the other way round", "learner.go", "copy(row[r*k:], draws[d*k:(d+1)*k])", "for c, x := range draws[d*k : (d+1)*k] {\nrow[c*p.rows+r] = x\n}"},
 	{"later blocks of draws over the first", "learner.go", "some := out[first:min(first+block, size)]", "some := out[:min(block, size-first)]"},
 	{"probabilities of the first context for all", "agent.go", "append(table, chances...)", "append(table, append(table, chances...)[0])"},
-	{"contexts drawn apart for a reward", "agent.go", "if c.reward == nil && (size", "if (size"},
 	{"contexts kept together for many draws", "agent.go", "drawCells/len(c.tokens)/size", "drawCells/len(c.tokens)"},
 	{"contexts together at any cost", "agent.go", "apart*most > cost(0, most)*few", "apart > 0"},
 	{"contexts apart at any cost", "agent.go", "apart*most > cost(0, most)*few", "false"},
@@ -201,7 +213,7 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"every context at the first one's cost", "agent.go", "cost(context, context+1)", "cost(0*context, 1)"},
 	{"contexts for the cost at even steps", "agent.go", "i * (most - 1) / (few - 1)", "i * most / few"},
 	{"cost of some contexts for all", "agent.go", "apart*most > cost(0, most)*few", "apart > cost(0, most)"},
-	{"cost of 1000 draws for any policy", "agent.go", "draws = p.propensitySamples", "_ = p"},
+	{"cost of 1000 draws for any policy", "agent.go", "draws = p.extraDraws()", "_ = p"},
 	{"the first context's draw for all", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[:last-first]"},
 	{"group that runs into the next", "agent.go", "own[arm] = rows[first:last:last]", "own[arm] = rows[first:last]"},
 	{"shared draw replaced", "agent.go", "\t\tif size > 1 {\n\t\t\tif own, err", "\t\tif size > 0 {\n\t\t\tif own, err"},
@@ -211,10 +223,6 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"contexts mixed with arms", "agent.go", "b.samples = append(b.samples, rows[:len(contexts):len(contexts)])", "mixed := make([][]float64, len(contexts))\n\t\tfor i := range mixed {\n\t\t\tmixed[i] = b.rows[i*len(p.tokens)+len(b.samples)]\n\t\t}\n\t\tb.samples = append(b.samples, mixed)"},
 	{"arm that runs into the next", "agent.go", "rows[:len(contexts):len(contexts)]", "rows[:len(contexts)]"},
 	{"context that runs into the next", "agent.go", "left[:n:n])", "left[:n])"},
-	{"rewards for some contexts accepted", "agent.go", "if len(rows) != len(contexts) {", "if false {"},
-	{"rewards of the first context alone checked", "agent.go", "for _, row := range rows {\n\t\t\tif len(row) != size {", "for j, row := range rows {\n\t\t\tif j == 0 && len(row) != size {"},
-	{"arm's rewards that run into the next", "agent.go", "append(b.capped, slices.Clip(row))", "append(b.capped, row)"},
-	{"rewards' contexts that run into the next arm", "agent.go", "slices.Clip(b.capped[i*len(contexts):])", "b.capped[i*len(contexts):]"},
 	{"agent's own learner given away", "agent.go", "learner := *a.learners[i] // or the caller could change the agent's\n\t\treturn &learner", "return a.learners[i]"},
 	{"agent's own shared learner given away", "agent.go", "learner := *a.learner\n\treturn &learner", "return a.learner"},
 	{"policy that leaves a context out", "agent.go", "if len(picks) != len(contexts) || p.probabilities &&", "if p.probabilities &&"},
@@ -224,12 +232,8 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"contexts not checked", "agent.go", "return a.at(contexts[first:last]) }, a.check(contexts)", "return a.at(contexts[first:last]) }, a.check(contexts[:1])"},
 	{"bad row blamed on another arm", "agent.go", "bad.row%len(contexts), a.tokens[bad.row/len(contexts)]", "bad.row/len(a.tokens), a.tokens[bad.row%len(a.tokens)]"},
 	{"group whose draws fail left out", "agent.go", "size, &p.first); err != nil {\n\t\t\t\treturn nil, nil, err", "size, &p.first); err != nil {\n\t\t\t\tbreak"},
-	{"group whose choice fails left out", "agent.go", "contexts[first:last], own)\n\t\tif err != nil {\n\t\t\treturn nil, nil, err", "contexts[first:last], own)\n\t\tif err != nil {\n\t\t\tbreak"},
+	{"group whose choice fails left out", "agent.go", "contexts[first:last], first, own)\n\t\tif err != nil {\n\t\t\treturn nil, nil, err", "contexts[first:last], first, own)\n\t\tif err != nil {\n\t\t\tbreak"},
 	{"posteriors of the first group for all", "agent.go", "posteriors, own := at(first, last)", "posteriors, own := at(0, min(group, last))"},
-	{"rows too many", "agent.go", "if len(rows) != len(a.tokens)*len(contexts) {", "if len(rows) < len(a.tokens)*len(contexts) {"},
-	{"rows for each arm, not each context", "agent.go", "if len(rows) != len(a.tokens)*len(contexts) {", "if len(rows)%len(a.tokens) != 0 {"},
-	{"rewards for too many arms", "agent.go", "if len(rewards) != len(p.tokens) {", "if len(rewards) < len(p.tokens) {"},
-	{"rewards for too many contexts", "agent.go", "if len(rows) != len(contexts) {", "if len(rows) < len(contexts) {"},
 	{"later contexts' slates not checked", "agent.go", "if len(slate) != slots {", "if len(slate) != slots && i == 0 {"},
 	{"later places' probabilities not checked", "agent.go", "if p.probabilities && len(chances[i][slot]) != len(p.tokens) {", "if p.probabilities && slot == 0 && len(chances[i][slot]) != len(p.tokens) {"},
 	{"later contexts' probabilities not checked", "agent.go", "if p.probabilities && len(chances[i][slot]) != len(p.tokens) {", "if p.probabilities && i == 0 && len(chances[i][slot]) != len(p.tokens) {"},
@@ -243,10 +247,6 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"last group of contexts too long", "agent.go", "last := min(first+group, len(contexts))", "last := first + group"},
 	{"groups of contexts overlap", "agent.go", "first += group {", "first += max(1, group-1) {"},
 	{"no featurizer", "agent.go", "if featurize == nil {", "if false {"},
-	{"featurizer that changes the tokens", "agent.go", "a.featurize(contexts, a.Tokens())", "a.featurize(contexts, a.tokens)"},
-	{"featurizer's error lost", "agent.go", "arm featurizer: %w", "arm featurizer: %v"},
-	{"reward function's error ignored", "agent.go", "contexts) // or it could change the agent's\n\tif err != nil {", "contexts) // or it could change the agent's\n\tif false {"},
-	{"row missing", "agent.go", "if len(rows) != len(a.tokens)*len(contexts) {", "if len(rows) > len(a.tokens)*len(contexts) {"},
 	{"next arm's draws start too early", "agent.go", "n := size * q.outputs", "n := size * posteriors[0].outputs"},
 	{"empty slate is one arm", "agent.go", "if k == 0 {", "if false {"},
 	{"negative slate is one arm", "agent.go", "[C, T]) PullTopK(contexts []C, k int) ([][]T, error) {\n\tslates, _, err := a.pull(contexts, max(k, 0), false)", "[C, T]) PullTopK(contexts []C, k int) ([][]T, error) {\n\tslates, _, err := a.pull(contexts, k, false)"},
@@ -257,7 +257,6 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"policy without probabilities", "agent.go", "if p.probabilities && len(chances[i]) != slots {", "if false {"},
 	{"policy that chooses an arm there is not", "agent.go", "if arm < 0 || arm >= len(p.tokens) {", "if arm < 0 {"},
 	{"policy with too few probabilities", "agent.go", "if p.probabilities && len(chances[i][slot]) != len(p.tokens) {", "if false {"},
-	{"reward that changes the tokens", "agent.go", "slices.Clone(p.tokens), contexts)", "p.tokens, contexts)"},
 	{"reward of one request given to an agent for all", "agent.go", "Agent[T] {\n\tnext := *a\n\tnext.arms = a.arms.WithReward(reward)\n\treturn &next", "Agent[T] {\n\ta.arms = a.arms.WithReward(reward)\n\treturn a"},
 	{"reward cannot be taken away", "agent.go", "*ContextualAgent[T] {\n\tnext := *a\n\tnext.reward = reward\n", "*ContextualAgent[T] {\n\tnext := *a\n\tif reward != nil {\n\t\tnext.reward = reward\n\t}\n"},
 	{"random numbers cannot be taken away", "agent.go", "*ContextualAgent[T] {\n\tnext := *a\n\tnext.rng = rng\n", "*ContextualAgent[T] {\n\tnext := *a\n\tif rng != nil {\n\t\tnext.rng = rng\n\t}\n"},
@@ -289,6 +288,18 @@ var mistakes = []struct{ name, file, right, wrong string }{
 	{"contexts: later arms can have more draws", "policy.go", "if len(row) != len(samples[0]) {", "if len(row) < len(samples[0]) {"},
 	{"contexts: no room for a draw", "thompson_sampling.go", "max(fewestDraws, drawCells/(arms*contexts))", "drawCells/(arms*contexts)"},
 	{"contexts: extra draws for other contexts accepted", "thompson_sampling.go", "|| len(more[0]) != contexts {", "{"},
+
+	{"defaults: another count of extra draws", "thompson_sampling.go", "{propensitySamples: 10_000}", "{propensitySamples: 1000}"},
+	{"defaults: another eta", "exp3a.go", "eta: 1,", "eta: 2,"},
+	{"defaults: another count of draws", "exp3a.go", "samples: 100}", "samples: 1000}"},
+	{"defaults: another epsilon", "epsilon_greedy.go", "epsilon: 0.1,", "epsilon: 0,"},
+	{"defaults: another alpha", "upper_confidence_bound.go", "alpha: 0.68,", "alpha: 0.86,"},
+	{"defaults: no epsilon taken for the default", "epsilon_greedy.go", "p.epsilon = epsilon", "p.epsilon = max(epsilon, 0.1)"},
+	{"defaults: a setting that changes nothing", "exp3a.go", "p.gamma = gamma", "_ = gamma"},
+	{"settings: not checked", "policy.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
+	{"settings: not checked for ThompsonSampling", "thompson_sampling.go", "if err := p.check(); err != nil {", "if false {\n\t\tvar err error"},
+	{"settings: not checked when loading", "agent.go", "if err := p.check(); err != nil {", "if err := p.check(); false {"},
+	{"settings: no samples", "policy.go", "if n < 1 {", "if n < 0 {"},
 
 	// these are in shortcuts for sizes that the cases don't have
 	{"fast: quantile from an unrounded product, as arm64 would", "upper_confidence_bound.go", "position - float64(low)", "math.FMA(q, float64(len(x)-1), -float64(low))"},
@@ -332,10 +343,14 @@ func TestMistakesAreCaught(t *testing.T) {
 				test = "Test(FastPaths|QuantileOf.*|ThompsonSamplingDraws.*|SampleIsWhole)"
 			case strings.HasPrefix(m.name, "contexts: "):
 				test = "Test(Contexts|ManyContexts|ThompsonSamplingDraws.*|BadInput)"
+			case strings.HasPrefix(m.name, "defaults: "):
+				test = "Test(Cases|Defaults)"
+			case strings.HasPrefix(m.name, "settings: "):
+				test = "TestBadInput"
 			case m.file == "random.go":
 				test = "Test(PicksFollowProbabilities|With.*|RandomSlates|RandomVariates)"
 			case m.file == "agent.go":
-				test = "Test(AgentCases|With.*|PullsUse.*|PolicyKeeps.*|MixedOutputs|BadPulls|Settings|Tokens.*|WrongAgents.*|ContextsShare.*|BatchIs.*|Groups.*|ManyContexts|Slices.*|WidthIs.*)"
+				test = "Test(AgentCases|Callbacks.*|With.*|PullsUse.*|PolicyKeeps.*|MixedOutputs|BadPulls|Settings|Tokens.*|WrongAgents.*|ContextsShare.*|BatchIs.*|Groups.*|ManyContexts|Slices.*|WidthIs.*)"
 			case strings.Contains("gaussian.go grouped.go learner.go safetensors.go", m.file):
 				test = "Test(DrawCases|With.*|BadPulls|Root.*|EveryDraw.*|OneDraw.*|Fold.*|Extend.*|Independent.*|Spreads|Nearly.*|Twin.*|Weights.*|Noise.*|SampleIsWhole|SampleIn.*|Repeated.*|Scratch.*|BadRows|Labels.*|LongTensors|Damaged.*|CutOff.*|Tokens.*|WrongAgents.*)"
 			}

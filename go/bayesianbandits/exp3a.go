@@ -9,39 +9,61 @@ import (
 
 // EXP3A plays arms at random, in proportion to exp(eta * mean) mixed with a
 // uniform choice.
+//
+// Python's ix_gamma is only for learning.
 type EXP3A struct {
 	gamma, eta float64
 	samples    int
 }
 
-// NewEXP3A makes the policy: gamma mixes in the uniform distribution (Python's
-// default is 0), eta sharpens the weights (1), and samples is the draws each
-// mean is over (100). Python's ix_gamma is only for learning.
-func NewEXP3A(gamma, eta float64, samples int) (*EXP3A, error) {
-	if !(gamma >= 0 && gamma <= 1) {
-		return nil, fmt.Errorf("bayesianbandits: gamma must be in [0, 1], got %v", gamma)
-	}
-	if !(eta > 0) || math.IsInf(eta, 1) {
-		return nil, fmt.Errorf("bayesianbandits: eta must be positive and finite, got %v", eta)
-	}
-	if err := checkCount(samples); err != nil {
-		return nil, err
-	}
-	return &EXP3A{gamma, eta, samples}, nil
+// NewEXP3A makes the policy with a gamma of 0, an eta of 1 and 100 samples.
+func NewEXP3A() EXP3A { return EXP3A{gamma: 0, eta: 1, samples: 100} }
+
+// WithGamma returns the policy with another share of the uniform choice mixed
+// in, from 0 to 1.
+func (p EXP3A) WithGamma(gamma float64) EXP3A {
+	p.gamma = gamma
+	return p
 }
 
-func (p *EXP3A) SamplesNeeded() int { return p.samples }
+// WithEta returns the policy with another eta, which has to be positive. More
+// favors the arms with the best means more.
+func (p EXP3A) WithEta(eta float64) EXP3A {
+	p.eta = eta
+	return p
+}
 
-func (p *EXP3A) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+// WithSamples returns the policy with each mean over another number of draws.
+func (p EXP3A) WithSamples(samples int) EXP3A {
+	p.samples = samples
+	return p
+}
+
+func (p EXP3A) check() error {
+	if !(p.gamma >= 0 && p.gamma <= 1) {
+		return fmt.Errorf("EXP3A: gamma must be in [0, 1], got %v", p.gamma)
+	}
+	if err := checkCount("EXP3A", "samples", p.samples); err != nil {
+		return err
+	}
+	if !(p.eta > 0) || math.IsInf(p.eta, 1) {
+		return fmt.Errorf("EXP3A: eta must be positive and finite, got %v", p.eta)
+	}
+	return nil
+}
+
+func (p EXP3A) SamplesNeeded() int { return p.samples }
+
+func (p EXP3A) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
-func (p *EXP3A) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+func (p EXP3A) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }
 
-func (p *EXP3A) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {
+func (p EXP3A) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
 		return nil, nil, err

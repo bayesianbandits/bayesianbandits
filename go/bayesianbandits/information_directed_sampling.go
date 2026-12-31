@@ -12,18 +12,25 @@ import (
 // reveal about which arm is best. The draws must be joint across arms.
 type InformationDirectedSampling struct{ samples int }
 
-// NewInformationDirectedSampling makes the policy: samples is how many joint
-// draws regret and information are estimated from (Python's default is 1000).
-func NewInformationDirectedSampling(samples int) (*InformationDirectedSampling, error) {
-	if err := checkCount(samples); err != nil {
-		return nil, err
-	}
-	return &InformationDirectedSampling{samples}, nil
+// NewInformationDirectedSampling makes the policy with 1000 samples.
+func NewInformationDirectedSampling() InformationDirectedSampling {
+	return InformationDirectedSampling{samples: 1000}
 }
 
-func (p *InformationDirectedSampling) SamplesNeeded() int { return p.samples }
+// WithSamples returns the policy with regret and information estimated from
+// another number of joint draws.
+func (p InformationDirectedSampling) WithSamples(samples int) InformationDirectedSampling {
+	p.samples = samples
+	return p
+}
 
-func (p *InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+func (p InformationDirectedSampling) check() error {
+	return checkCount("InformationDirectedSampling", "samples", p.samples)
+}
+
+func (p InformationDirectedSampling) SamplesNeeded() int { return p.samples }
+
+func (p InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
@@ -31,7 +38,7 @@ func (p *InformationDirectedSampling) Select(samples [][][]float64, rng *rand.Ra
 // SelectWithProbabilities sums each slot's probabilities over every way the
 // slots before it could have been filled. A draw that overflowed is replaced by
 // a random other one first, and they are given that replacement.
-func (p *InformationDirectedSampling) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+func (p InformationDirectedSampling) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }
 
@@ -53,7 +60,7 @@ func (p path) without(arm int, chance float64) path {
 	return path{alive, p.weight * chance, p.winners, int32(arm)}
 }
 
-func (p *InformationDirectedSampling) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {
+func (p InformationDirectedSampling) decide(samples [][]float64, topK int, rng decisions, probabilities bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
 		return nil, nil, err

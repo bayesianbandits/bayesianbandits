@@ -25,8 +25,8 @@ slates = agent.pull(readers, top_k=3)
 ```
 
 ```go
-policy, err := bayesianbandits.NewThompsonSampling(10_000) // check every err, as the server below does
-agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", policy, features)
+// check every err, as the server below does
+agent, err := bayesianbandits.LoadLipschitzContextualAgent("agent.safetensors", bayesianbandits.NewThompsonSampling(), features)
 
 articles, err := agent.Pull(readers)
 articles, probabilities, err := agent.PullWithProbabilities(readers)
@@ -40,7 +40,8 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `Agent(arms, policy)` | `LoadAgent[T](path, policy)` |
 | `ContextualAgent(arms, policy)` | `LoadContextualAgent[T](path, policy)` |
 | `LipschitzContextualAgent(arms, policy, featurizer, learner)` | `LoadLipschitzContextualAgent(path, policy, featurizer)` |
-| `ThompsonSampling()` | `NewThompsonSampling(10_000)`, and so on for the other policies |
+| `ThompsonSampling()`, and so on for the other policies | `NewThompsonSampling()`, with the same defaults |
+| `EpsilonGreedy(epsilon=0.2, samples=500)` | `NewEpsilonGreedy().WithEpsilon(0.2).WithSamples(500)` |
 | `agent.pull(X)` | `agent.Pull(contexts)`, or `agent.Pull()` for an `Agent` |
 | `agent.pull(X, top_k=3)` | `agent.PullTopK(contexts, 3)` |
 | `agent.pull_with_probabilities(X)` | `agent.PullWithProbabilities(contexts)` |
@@ -51,20 +52,25 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `agent.arm(token).learner`, `agent.learner` | `agent.Learner(token)`, `agent.Learner()` |
 | `learner.sample(X, size)` | `LoadLearner(path)`, then `learner.Sample(rows, size)` |
 
-`T` is the type of the arms' tokens. A `ContextualAgent` takes a `Row` of features for each context. A `LipschitzContextualAgent` takes any type of yours, which its featurizer turns into rows, like the `transform` of Python's:
+Each `Load` function has one that starts with `Read`, for a model that is not a file on disk. After a download it is `ReadLearner(bytes.NewReader(b), int64(len(b)))`.
+
+`T` is the type of the arms' tokens. A `ContextualAgent` takes a `Row` of features for each context. A `LipschitzContextualAgent` takes any type of yours, which its featurizer turns into rows. Python's makes the rows of every context at once, and Go's gets one context and returns a row for each arm:
 
 ```go
-// first a row for every reader with the first article, then with the next
-func features(readers []reader, articles []string) ([]bayesianbandits.Row, error)
+// rows[i] is for articles[i], always in the order of agent.Tokens()
+func features(r reader, articles []string) ([]bayesianbandits.Row, error)
 ```
 
 A `Row` has a number for every feature in its `Values`. With many features that are mostly zero, list the others: `Row{Features: []int{3, 70_000}, Values: []float64{1, 0.5}}`.
 
-A reward function gets the draws by arm, context and draw, as `batch_reward_function` does, and returns what each is worth. An arm's own `reward_function` in a Python `ContextualAgent` has draws before contexts, so turn those around.
+A reward function also gets one context, with the draws of every arm. It changes them in place to what each is worth:
 
 ```go
-func worth(clicks [][][]float64, articles []string, readers []reader) ([][][]float64, error)
+// clicks[i][draw] is the chance of a click on articles[i]
+func worth(r reader, articles []string, clicks [][]float64) error
 ```
+
+So unlike a `batch_reward_function`, it can compare arms but not contexts.
 
 ## A server
 
@@ -112,39 +118,35 @@ type answer struct {
 	Probabilities []float64 `json:"probabilities"`
 }
 
-func features(readers []reader, articles []string) ([]bayesianbandits.Row, error) {
-	var rows []bayesianbandits.Row
-	for _, name := range articles {
+func features(r reader, articles []string) ([]bayesianbandits.Row, error) {
+	rows := make([]bayesianbandits.Row, len(articles))
+	for i, name := range articles {
 		article, ok := known[name]
 		if !ok {
 			return nil, fmt.Errorf("unknown article %q", name)
 		}
-		for _, r := range readers {
-			values := make([]float64, 3*len(known))
-			values[article.column] = 1
-			values[article.column+1] = r.Age / 100
-			if r.Phone {
-				values[article.column+2] = 1
-			}
-			rows = append(rows, bayesianbandits.Row{Values: values})
+		values := make([]float64, 3*len(known))
+		values[article.column] = 1
+		values[article.column+1] = r.Age / 100
+		if r.Phone {
+			values[article.column+2] = 1
 		}
+		rows[i].Values = values
 	}
 	return rows, nil
 }
 
-func worth(clicks [][][]float64, articles []string, readers []reader) ([][][]float64, error) {
+func worth(r reader, articles []string, clicks [][]float64) error {
 	for i, article := range articles {
-		for j, r := range readers {
-			excluded := slices.Contains(r.Exclude, article)
-			for draw := range clicks[i][j] {
-				clicks[i][j][draw] *= known[article].dollars
-				if excluded {
-					clicks[i][j][draw] = math.Inf(-1)
-				}
+		excluded := slices.Contains(r.Exclude, article)
+		for draw := range clicks[i] {
+			clicks[i][draw] *= known[article].dollars
+			if excluded {
+				clicks[i][draw] = math.Inf(-1)
 			}
 		}
 	}
-	return clicks, nil
+	return nil
 }
 
 type agent = bayesianbandits.LipschitzContextualAgent[reader, string]
@@ -153,10 +155,7 @@ type agent = bayesianbandits.LipschitzContextualAgent[reader, string]
 var current atomic.Pointer[agent]
 
 func load(path string) error {
-	policy, err := bayesianbandits.NewThompsonSampling(1000)
-	if err != nil {
-		return err
-	}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	next, err := bayesianbandits.LoadLipschitzContextualAgent(path, policy, features)
 	if err != nil {
 		return err
@@ -258,13 +257,14 @@ router.POST("/pick", func(c *gin.Context) {
 ## What can go wrong without an error
 
 - **Features that differ from Python's.** Column order, scaling, encoding and hashing all have to match. Save a few contexts and the rows Python makes of them, and compare them with your program's in a test. To compare whole pulls, use `ThompsonSampling` with many draws and look at the probabilities. The random numbers differ, so they come close but are not equal.
-- **Rows in another order.** An arm featurizer returns every context's row for the first arm, then for the next, and not the other way round.
 - **Pipeline steps left out.** Rows have to be what the steps in Python return. A pull with the features before those steps gives an answer all the same.
 - **A reward function left behind.** Those of Python's arms and agents are not in the file, so without `WithReward` the arms are compared by the draws themselves. It returns a new agent and leaves the old one as it was, so use the result.
 - **Arms your program does not know.** They come from the file, and a map gives 0 for a missing one. Return an error, as `features` does above, or check `Tokens()` when you load the file.
-- **Memory that a function of yours uses again.** Requests that share an agent call its featurizer and reward function at the same time. The rows and rewards have to stay as they are until the pull is over.
+- **Memory that a function of yours uses again.** Requests that share an agent call its featurizer and reward function at the same time. The numbers in the rows have to stay as they are until the pull is over, and one pull makes the rows of all its contexts first.
 - **More features in the model than in your rows.** A `Row` that lists its `Features` leaves the others at zero, so a model with more goes unnoticed. One with only `Values`, as above, has to have them all.
-- **Rare arms weighted by the logged probability.** `NewThompsonSampling(n)` reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
+- **Rare arms weighted by the logged probability.** `ThompsonSampling` with `n` propensity samples reports at least `1/(n+1)` for the arm it picks, so arms with a smaller chance count for too little in an offline evaluation.
 - **Draws from a model with a link are already rewards.** A logit model gives chances of a click, so don't apply a sigmoid again.
-- **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. Policies that explore can also choose it.
+- **`policy.WithEpsilon(0.2)` on a line of its own.** It returns a changed policy and leaves `policy` as it was, so assign what it returns.
+- **A slate with more places than arms you allow.** An arm with a reward of `-Inf` fills a place that is left over. `EpsilonGreedy` and `EXP3A` explore, so they can also choose it.
+- **`InformationDirectedSampling` with a reward of `-Inf`.** It leaves out every draw in which a reward is infinite, so with one arm ruled out none are left and it picks the first arm. Give that arm a finite reward below all others, such as `-1e6`.
 - **`current.Load()` twice in one request.** The second can be another agent, with its arms in another order.

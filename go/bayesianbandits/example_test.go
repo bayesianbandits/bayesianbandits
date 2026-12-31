@@ -33,31 +33,26 @@ func ExampleLoadLearner() {
 }
 
 func ExampleReward_classes() {
-	policy, err := bayesianbandits.NewThompsonSampling(1000)
-	if err != nil {
-		panic(err)
-	}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	// each arm has a DirichletClassifier for how many items a customer buys
 	agent, err := bayesianbandits.LoadAgent[int]("../../conformance/models/agent-dirichlet.safetensors", policy)
 	if err != nil {
 		panic(err)
 	}
-	bought := func(samples [][][]float64, arms []int, _ []bayesianbandits.Row) ([][][]float64, error) {
+	bought := func(_ bayesianbandits.Row, arms []int, draws [][]float64) error {
 		for i, arm := range arms {
 			classes := agent.Learner(arm).Classes()
-			for context, row := range samples[i] {
-				draws := len(row) / len(classes)
-				for draw := range draws {
-					total := 0.0
-					for c, chance := range row[draw*len(classes):][:len(classes)] {
-						total += chance * classes[c].(float64)
-					}
-					row[draw] = total // before what is still to be read
+			size := len(draws[i]) / len(classes)
+			for draw := range size {
+				total := 0.0
+				for c, chance := range draws[i][draw*len(classes):][:len(classes)] {
+					total += chance * classes[c].(float64)
 				}
-				samples[i][context] = row[:draws]
+				draws[i][draw] = total // before what is still to be read
 			}
+			draws[i] = draws[i][:size]
 		}
-		return samples, nil
+		return nil
 	}
 	rng := rand.New(rand.NewPCG(1, 2)) // for the same output every time
 	arms, probabilities, err := agent.WithReward(bought).WithRand(rng).PullWithProbabilities()
@@ -69,31 +64,25 @@ func ExampleReward_classes() {
 }
 
 func ExampleLipschitzContextualAgent() {
-	policy, err := bayesianbandits.NewThompsonSampling(1000)
-	if err != nil {
-		panic(err)
-	}
+	policy := bayesianbandits.NewThompsonSampling().WithPropensitySamples(1000)
 	type customer struct{ limit float64 } // the most to charge
 	// The arms are prices, and what Python's agent learned depends on nothing else
-	features := func(customers []customer, prices []float64) (rows []bayesianbandits.Row, err error) {
-		for _, price := range prices {
-			for range customers {
-				rows = append(rows, bayesianbandits.Row{Values: []float64{price}})
-			}
+	features := func(_ customer, prices []float64) ([]bayesianbandits.Row, error) {
+		rows := make([]bayesianbandits.Row, len(prices))
+		for i, price := range prices {
+			rows[i].Values = []float64{price}
 		}
 		return rows, nil
 	}
-	revenue := func(samples [][][]float64, prices []float64, customers []customer) ([][][]float64, error) {
+	revenue := func(c customer, prices []float64, sales [][]float64) error {
 		for i, price := range prices {
-			for j, customer := range customers {
-				for draw := range samples[i][j] {
-					if samples[i][j][draw] *= price; price > customer.limit {
-						samples[i][j][draw] = math.Inf(-1)
-					}
+			for draw := range sales[i] {
+				if sales[i][draw] *= price; price > c.limit {
+					sales[i][draw] = math.Inf(-1)
 				}
 			}
 		}
-		return samples, nil
+		return nil
 	}
 	agent, err := bayesianbandits.LoadLipschitzContextualAgent("../../conformance/models/agent-lipschitz-gamma.safetensors", policy, features)
 	if err != nil {
@@ -109,8 +98,8 @@ func ExampleLipschitzContextualAgent() {
 		fmt.Printf("charge %v, one of %v picked with probabilities %.2f\n", price, agent.Tokens(), probabilities[i])
 	}
 	// Output:
-	// charge 1, one of [3 1 2] picked with probabilities [0.00 0.71 0.29]
-	// charge 3, one of [3 1 2] picked with probabilities [0.71 0.21 0.08]
+	// charge 1, one of [3 1 2] picked with probabilities [0.00 0.76 0.24]
+	// charge 3, one of [3 1 2] picked with probabilities [0.70 0.23 0.08]
 }
 
 // TestReadmeServer compiles the server in the README.

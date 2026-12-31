@@ -1,5 +1,6 @@
 {
   "go": {
-    "EXP3A.ix_gamma": "only update() reads it, and the Go module does not learn"
+    "EXP3A.ix_gamma": "only update() reads it, and the Go module does not learn",
+    "reward.spread": "it compares contexts, and a Go reward function is given one at a time"
   }
 }

@@ -12,30 +12,42 @@ type EpsilonGreedy struct {
 	samples int
 }
 
-// NewEpsilonGreedy makes the policy: epsilon is the chance of exploring
-// (Python's default is 0.1) and samples the draws each mean is over (1000).
-func NewEpsilonGreedy(epsilon float64, samples int) (*EpsilonGreedy, error) {
-	if !(epsilon >= 0 && epsilon <= 1) {
-		return nil, fmt.Errorf("bayesianbandits: epsilon must be in [0, 1], got %v", epsilon)
-	}
-	if err := checkCount(samples); err != nil {
-		return nil, err
-	}
-	return &EpsilonGreedy{epsilon, samples}, nil
+// NewEpsilonGreedy makes the policy with an epsilon of 0.1 and 1000 samples.
+func NewEpsilonGreedy() EpsilonGreedy {
+	return EpsilonGreedy{epsilon: 0.1, samples: 1000}
 }
 
-func (p *EpsilonGreedy) SamplesNeeded() int { return p.samples }
+// WithEpsilon returns the policy with another chance of exploring, from 0 to 1.
+func (p EpsilonGreedy) WithEpsilon(epsilon float64) EpsilonGreedy {
+	p.epsilon = epsilon
+	return p
+}
 
-func (p *EpsilonGreedy) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
+// WithSamples returns the policy with each mean over another number of draws.
+func (p EpsilonGreedy) WithSamples(samples int) EpsilonGreedy {
+	p.samples = samples
+	return p
+}
+
+func (p EpsilonGreedy) check() error {
+	if !(p.epsilon >= 0 && p.epsilon <= 1) {
+		return fmt.Errorf("EpsilonGreedy: epsilon must be in [0, 1], got %v", p.epsilon)
+	}
+	return checkCount("EpsilonGreedy", "samples", p.samples)
+}
+
+func (p EpsilonGreedy) SamplesNeeded() int { return p.samples }
+
+func (p EpsilonGreedy) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
-func (p *EpsilonGreedy) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
+func (p EpsilonGreedy) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }
 
-func (p *EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bool) ([]int, [][]float64, error) {
+func (p EpsilonGreedy) decide(samples [][]float64, topK int, rng decisions, _ bool) ([]int, [][]float64, error) {
 	slots, err := checkSamples(samples, topK)
 	if err != nil {
 		return nil, nil, err
