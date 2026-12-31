@@ -1469,9 +1469,7 @@ type ounces float32
 func as[T comparable](t *testing.T, policy Policy, want ...T) func(f *openFile) error {
 	return func(f *openFile) error {
 		text := f.bytes(t)
-		agent, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[int, T], error) {
-			return newLipschitzContextualAgent(file, state, serving, policy, givenRows[T](nil))
-		})
+		agent, err := ReadLipschitzContextualAgent(bytes.NewReader(text), int64(len(text)), policy, givenRows[T](nil))
 		if err == nil && !slices.Equal(agent.Tokens(), want) {
 			return fmt.Errorf("tokens %v, want %v", agent.Tokens(), want)
 		}
@@ -1504,7 +1502,7 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		{"agent-lipschitz-nig", "contextual", "share one learner"},
 		{"agent-normal", "lipschitz", "has its own learner"},
 		{"agent-lipschitz-nig", "without a featurizer", "no arm featurizer"},
-		{"agent-contextual-normal", "agent", "use LoadContextualAgent: the row of context 0 for arm 2 has"},
+		{"agent-contextual-normal", "agent", "has to be a ContextualAgent: the row of context 0 for arm 2 has"},
 		{"agent-normal", "contextual", ""},
 	} {
 		err := loaders[c.loader](modelPath(c.file + ".safetensors"))
@@ -1524,9 +1522,7 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 		f := takeApart(t, "agent-gamma.safetensors")
 		f.replace(t, damage.part, damage.old, damage.new)
 		text := f.bytes(t)
-		_, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
-			return newAgent[any](file, state, serving, policy)
-		})
+		_, err := ReadAgent[any](bytes.NewReader(text), int64(len(text)), policy)
 		if err == nil || !strings.Contains(err.Error(), damage.says) {
 			t.Errorf("%s: error %v, want one about %q", name, err, damage.says)
 		}
@@ -1535,15 +1531,11 @@ func TestWrongAgentsAreRefused(t *testing.T) {
 	f := takeApart(t, "agent-gamma.safetensors")
 	f.replace(t, "serving", `"arms": [{"v": 1}, {"v": 1}, `, `"arms": [{"v": 1}, {"v": 1, "steps": true}, `)
 	text := f.bytes(t)
-	_, err := read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*Agent[any], error) {
-		return newAgent[any](file, state, serving, policy)
-	})
+	_, err := ReadAgent[any](bytes.NewReader(text), int64(len(text)), policy)
 	if err == nil || !strings.Contains(err.Error(), "arm a has pipeline steps") {
 		t.Errorf("pipeline: error %v", err)
 	}
-	_, err = read(bytes.NewReader(text), int64(len(text)), func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[any], error) {
-		return newContextualAgent[any](file, state, serving, policy)
-	})
+	_, err = ReadContextualAgent[any](bytes.NewReader(text), int64(len(text)), policy)
 	if err != nil {
 		t.Errorf("pipeline with contexts: error %v", err)
 	}

@@ -72,6 +72,13 @@ func LoadLearner(path string) (*Learner, error) {
 	return load(path, newLearner)
 }
 
+// ReadLearner is LoadLearner for a file of size bytes that is somewhere else,
+// such as in memory: ReadLearner(bytes.NewReader(b), int64(len(b))). It has read
+// all it needs when it returns.
+func ReadLearner(r io.ReaderAt, size int64) (*Learner, error) {
+	return read(r, size, newLearner)
+}
+
 // A builder makes a model from a file's state and serving data.
 type builder[M any] func(file *tensorFile, state, serving json.RawMessage) (*M, error)
 
@@ -85,7 +92,7 @@ func load[M any](path string, build builder[M]) (*M, error) {
 	if err != nil {
 		return nil, err
 	}
-	model, err := read(file, info.Size(), build)
+	model, err := parse(file, info.Size(), build)
 	if err != nil {
 		return nil, fmt.Errorf("bayesianbandits: %s: %w", path, err)
 	}
@@ -93,6 +100,14 @@ func load[M any](path string, build builder[M]) (*M, error) {
 }
 
 func read[M any](r io.ReaderAt, size int64, build builder[M]) (*M, error) {
+	model, err := parse(r, size, build)
+	if err != nil {
+		return nil, fmt.Errorf("bayesianbandits: %w", err)
+	}
+	return model, nil
+}
+
+func parse[M any](r io.ReaderAt, size int64, build builder[M]) (*M, error) {
 	file, err := openTensors(r, size)
 	if err != nil {
 		return nil, err
@@ -117,7 +132,7 @@ func newLearner(file *tensorFile, state, serving json.RawMessage) (*Learner, err
 		return nil, fmt.Errorf("state: %w", err)
 	}
 	if kind.Family == "" {
-		return nil, errors.New("holds an agent, not one learner, so use the function that loads that agent")
+		return nil, errors.New("holds an agent, not one learner")
 	}
 	var block *struct {
 		V     int

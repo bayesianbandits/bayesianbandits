@@ -52,6 +52,8 @@ As in Python, a pull takes a list of contexts and returns a list with an answer 
 | `agent.arm(token).learner`, `agent.learner` | `agent.Learner(token)`, `agent.Learner()` |
 | `learner.sample(X, size)` | `LoadLearner(path)`, then `learner.Sample(rows, size)` |
 
+Each `Load` function has one that starts with `Read`, for a model that is not a file on disk. After a download it is `ReadLearner(bytes.NewReader(b), int64(len(b)))`.
+
 `T` is the type of the arms' tokens. A `ContextualAgent` takes a `Row` of features for each context. A `LipschitzContextualAgent` takes any type of yours, which its featurizer turns into rows. Python's makes the rows of every context at once, and Go's gets one context and returns a row for each arm:
 
 ```go

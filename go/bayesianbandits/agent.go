@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -51,9 +52,18 @@ type Agent[T comparable] struct {
 // and to WithReward. It refuses arms whose learners have pipeline steps, which
 // are not in the file either. Errors say which file they are about.
 func LoadAgent[T comparable](path string, policy Policy) (*Agent[T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
+	return load(path, agentBuilder[T](policy))
+}
+
+// ReadAgent is LoadAgent for a file that is somewhere else, as ReadLearner is.
+func ReadAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*Agent[T], error) {
+	return read(r, size, agentBuilder[T](policy))
+}
+
+func agentBuilder[T comparable](policy Policy) builder[Agent[T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*Agent[T], error) {
 		return newAgent[T](file, state, serving, policy)
-	})
+	}
 }
 
 // noContext is what Python gives the learners of an Agent.
@@ -66,11 +76,11 @@ func newAgent[T comparable](file *tensorFile, state, serving json.RawMessage, po
 	}
 	for i, learner := range arms.learners {
 		if learner.steps {
-			return nil, fmt.Errorf("arm %v has pipeline steps, which are not in the file: use LoadContextualAgent, and pull with the row they make of a 1", arms.tokens[i])
+			return nil, fmt.Errorf("arm %v has pipeline steps, which are not in the file: make it a ContextualAgent, and pull with the row they make of a 1", arms.tokens[i])
 		}
 	}
 	if err := arms.check(noContext()); err != nil {
-		return nil, fmt.Errorf("for an agent whose learners have more than one feature, use LoadContextualAgent: %w", err)
+		return nil, fmt.Errorf("an agent whose learners have more than one feature has to be a ContextualAgent: %w", err)
 	}
 	posteriors := arms.at(noContext())
 	for _, p := range posteriors {
@@ -157,9 +167,19 @@ type ContextualAgent[T comparable] struct {
 // steps are not in the file: contexts are the rows they make, which have to be
 // the same for every arm.
 func LoadContextualAgent[T comparable](path string, policy Policy) (*ContextualAgent[T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
+	return load(path, contextualBuilder[T](policy))
+}
+
+// ReadContextualAgent is LoadContextualAgent for a file that is somewhere else,
+// as ReadLearner is.
+func ReadContextualAgent[T comparable](r io.ReaderAt, size int64, policy Policy) (*ContextualAgent[T], error) {
+	return read(r, size, contextualBuilder[T](policy))
+}
+
+func contextualBuilder[T comparable](policy Policy) builder[ContextualAgent[T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*ContextualAgent[T], error) {
 		return newContextualAgent[T](file, state, serving, policy)
-	})
+	}
 }
 
 func newContextualAgent[T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy) (*ContextualAgent[T], error) {
@@ -291,9 +311,19 @@ type LipschitzContextualAgent[C any, T comparable] struct {
 // Its arm featurizer is not in the file, so that is given here too. Nor are
 // pipeline steps, which have to be part of it.
 func LoadLipschitzContextualAgent[C any, T comparable](path string, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
-	return load(path, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[C, T], error) {
+	return load(path, lipschitzBuilder(policy, featurize))
+}
+
+// ReadLipschitzContextualAgent is LoadLipschitzContextualAgent for a file that
+// is somewhere else, as ReadLearner is.
+func ReadLipschitzContextualAgent[C any, T comparable](r io.ReaderAt, size int64, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
+	return read(r, size, lipschitzBuilder(policy, featurize))
+}
+
+func lipschitzBuilder[C any, T comparable](policy Policy, featurize ArmFeaturizer[C, T]) builder[LipschitzContextualAgent[C, T]] {
+	return func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[C, T], error) {
 		return newLipschitzContextualAgent(file, state, serving, policy, featurize)
-	})
+	}
 }
 
 func newLipschitzContextualAgent[C any, T comparable](file *tensorFile, state, serving json.RawMessage, policy Policy, featurize ArmFeaturizer[C, T]) (*LipschitzContextualAgent[C, T], error) {
@@ -423,7 +453,7 @@ func readAgent(state, serving json.RawMessage) (s, block agentPart, err error) {
 		return s, block, err
 	}
 	if s.Arms == nil {
-		return s, block, errors.New("holds one learner, not an agent, so use LoadLearner")
+		return s, block, errors.New("holds one learner, not an agent")
 	}
 	if s.V != 1 || block.V != 1 {
 		return s, block, fmt.Errorf("agent version %d with serving data version %d, and this release of the Go module reads version 1", s.V, block.V)
