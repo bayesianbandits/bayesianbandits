@@ -6,7 +6,7 @@ Recorded answers that every language's implementation has to give. They are only
 - `draws/*.json`: one file per model, some rows to draw at per case.
 - `agents/*.json`: one file per agent, one pull per case.
 - `models/*.safetensors`: the files `save_state` wrote for the draw and agent cases.
-- `support.json`: what a language leaves out, and why.
+- `support.json`: what a language leaves out, and why. `reward.spread` is a reward of the agent cases.
 - `generate.py`, `generate_draws.py`, `generate_agents.py`: record cases from the Python library.
 - `changed.py`: lists recorded answers that a branch changes.
 
@@ -101,7 +101,7 @@ The rewards are
 
 Arms that share a Gaussian learner share its draws, whatever the policy. When neither the policy nor the reward compares arms within a draw, Python draws for each arm and context separately. That is faster and gives each the same distribution, but its picks vary more between pulls.
 
-The contexts of a pull share a Gaussian learner's draws too, so ThompsonSampling picks the same arm in two that are the same. No case pulls that way, so it needs a test of its own. Gamma and Dirichlet models draw for each row separately. When a policy decides from many draws and there is no reward function, contexts can also have draws of their own: nothing compares them, and it takes less memory. Only a case without a `policy` still needs the draws they share.
+The contexts of a pull share a Gaussian learner's draws too, so ThompsonSampling picks the same arm in two that are the same. No case pulls that way, so it needs a test of its own. Gamma and Dirichlet models draw for each row separately. When a policy decides from many draws and no reward compares contexts, those can also have draws of their own, which takes less memory. Only a case without a `policy` still needs the draws they share.
 
 The deciding draws come first, all of one arm's before the next arm's, and within an arm those of one context before the next. ThompsonSampling's further draws follow in the same order, and the other policies' choices come last. No case with several contexts has such choices, so their order between contexts is free.
 

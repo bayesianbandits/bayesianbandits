@@ -1,6 +1,7 @@
 package bayesianbandits
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -245,6 +246,22 @@ func TestThompsonSamplingDrawsInBatches(t *testing.T) {
 	}, 0)
 	if err != nil || asked != draws || probabilities[2][0][0] != 1 {
 		t.Errorf("asked for %d draws, probabilities %v, error %v", asked, probabilities, err)
+	}
+}
+
+// TestThompsonSamplingDrawsForManyContexts has more scores in one draw than a
+// batch should hold.
+func TestThompsonSamplingDrawsForManyContexts(t *testing.T) {
+	const contexts, draws = drawCells/2 + 1, fewestDraws + 1
+	var asked []int
+	_, _, err := ThompsonSampling{draws}.SelectWithProbabilities([][][]float64{newTable(contexts, 1), newTable(contexts, 1)}, nil, func(size int) ([][][]float64, error) {
+		if asked = append(asked, size); size < 1 {
+			return nil, errors.New("asked for none")
+		}
+		return [][][]float64{newTable(contexts, size), newTable(contexts, size)}, nil
+	}, 0)
+	if err != nil || !slices.Equal(asked, []int{fewestDraws, 1}) {
+		t.Errorf("asked for %v draws, error %v", asked, err)
 	}
 }
 

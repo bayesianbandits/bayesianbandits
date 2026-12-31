@@ -286,9 +286,9 @@ func FuzzRead(f *testing.F) {
 			agent.WithRand(rng).PullTopKWithProbabilities([]Row{row, row}, 2)
 		}
 		if agent, err := read(r, size, func(file *tensorFile, state, serving json.RawMessage) (*LipschitzContextualAgent[Row, any], error) {
-			return newLipschitzContextualAgent(file, state, serving, policy, func(contexts []Row, tokens []any) (rows []Row, _ error) {
-				for range tokens {
-					rows = append(rows, contexts...)
+			return newLipschitzContextualAgent(file, state, serving, policy, func(context Row, arms []any) (rows []Row, _ error) {
+				for range arms {
+					rows = append(rows, context)
 				}
 				return rows, nil
 			})
