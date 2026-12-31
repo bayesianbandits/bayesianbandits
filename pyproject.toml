@@ -92,7 +92,7 @@ markers = [
 
 [tool.coverage.run]
 # scripts that are run by hand
-omit = ["benchmarks/*", "conformance/*"]
+omit = ["benchmarks/*", "conformance/*", "go/bayesianbandits/testdata/*"]
 
 [tool.coverage.report]
 exclude_also = [
