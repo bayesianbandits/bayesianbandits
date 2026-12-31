@@ -7,33 +7,58 @@ import (
 	"slices"
 )
 
-// EXP3A plays arms at random, in proportion to exp(eta * mean) mixed with a
-// uniform choice.
+// EXP3A samples arms at random, giving more weight to arms with higher mean
+// rewards.
 //
-// Python's ix_gamma is only for learning.
+// Suppose we're setting prices and a competitor changes their prices in
+// response to ours. EXP3A is useful in adversarial settings like this one, or
+// more generally when rewards change faster than our learners can keep up.
+//
+// By default, an arm with mean reward r gets a weight proportional to
+// exp(eta * r). You can mix in a uniform distribution with [EXP3A.WithGamma].
+// If you've used EXP3A in Python, ix_gamma only affects learning, so you
+// won't need it here.
+//
+// See [NewEXP3A] for the defaults and [Policies] for a comparison with the
+// other policies.
+//
+// [Policies]: https://bayesianbandits.readthedocs.io/en/latest/math/policies.html
 type EXP3A struct {
 	gamma, eta float64
 	samples    int
 }
 
-// NewEXP3A makes the policy with a gamma of 0, an eta of 1 and 100 samples.
+// NewEXP3A returns an [EXP3A] policy with gamma set to 0, eta set to 1 and
+// 100 draws per arm.
 func NewEXP3A() EXP3A { return EXP3A{gamma: 0, eta: 1, samples: 100} }
 
-// WithGamma returns the policy with another share of the uniform choice mixed
-// in, from 0 to 1.
+// WithGamma returns a copy of the policy that distributes a fraction gamma of
+// the total weight evenly among the arms.
+//
+// If we pull one arm at a time, setting gamma to 0.2 has the same effect
+// as picking uniformly at random one time in five and using the original
+// weights otherwise. For a slate, we sample without replacement using the
+// combined weights. Valid values of gamma range from 0 to 1, inclusive.
 func (p EXP3A) WithGamma(gamma float64) EXP3A {
 	p.gamma = gamma
 	return p
 }
 
-// WithEta returns the policy with another eta, which has to be positive. More
-// favors the arms with the best means more.
+// WithEta returns a copy of the policy with eta set to the given positive,
+// finite value.
+//
+// Larger values favor arms with higher mean rewards. For example, if you're
+// using an eta of 1 with rewards between 0 and 1, you'd need an eta of 0.01
+// to get the same probabilities after rescaling the rewards to range from 0
+// to 100.
 func (p EXP3A) WithEta(eta float64) EXP3A {
 	p.eta = eta
 	return p
 }
 
-// WithSamples returns the policy with each mean over another number of draws.
+// WithSamples returns a copy of the policy with the given number of draws per
+// arm. Averaging fewer draws speeds up a pull but gives you a less precise
+// estimate of the mean reward.
 func (p EXP3A) WithSamples(samples int) EXP3A {
 	p.samples = samples
 	return p
@@ -52,13 +77,20 @@ func (p EXP3A) check() error {
 	return nil
 }
 
+// SamplesNeeded tells the agent how many draws to average per arm for each
+// context.
 func (p EXP3A) SamplesNeeded() int { return p.samples }
 
+// Select returns the indices of the arms sampled without replacement, in the
+// order they were drawn. See [Policy] for how to index samples.
 func (p EXP3A) Select(samples [][][]float64, rng *rand.Rand, topK int) ([][]int, error) {
 	picks, _, err := decideEach(p, samples, topK, from(rng), false)
 	return picks, err
 }
 
+// SelectWithProbabilities returns the arm indices and the probability of each
+// arm occupying each position. See [ProbabilityPolicy] for how to index the
+// result.
 func (p EXP3A) SelectWithProbabilities(samples [][][]float64, rng *rand.Rand, _ DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	return decideEach(p, samples, topK, from(rng), true)
 }

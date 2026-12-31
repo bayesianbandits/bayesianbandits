@@ -7,20 +7,43 @@ import (
 	"math/rand/v2"
 )
 
-// ThompsonSampling plays the arms whose single joint draw is largest. The
-// draws must be joint across arms: arms sharing a model share its draw.
+// ThompsonSampling draws one reward per arm and pulls the arm with the
+// highest draw.
+//
+// Suppose we've served an ad three times and haven't gotten a single click.
+// How certain are we that it has a lower click-through rate than the other
+// ad? With so few impressions, the draws for the first ad can vary quite a
+// bit, so we'll still serve it some of the time.
+//
+// As we collect more data and become more certain about which ad is better,
+// we'll serve it almost all the time. Thompson sampling is usually a good
+// first choice.
+//
+// See [NewThompsonSampling] for the defaults and [Policies] for a comparison
+// with the other policies.
+//
+// [Policies]: https://bayesianbandits.readthedocs.io/en/latest/math/policies.html
 type ThompsonSampling struct{ propensitySamples int }
 
-// NewThompsonSampling makes the policy with 10,000 propensity samples.
+// NewThompsonSampling returns a [ThompsonSampling] policy that uses 10,000
+// extra draws to estimate the probability of pulling each arm. See
+// [ThompsonSampling.WithPropensitySamples].
 func NewThompsonSampling() ThompsonSampling {
 	return ThompsonSampling{propensitySamples: 10_000}
 }
 
-// WithPropensitySamples returns the policy with probabilities counted over
-// another number of extra draws. Fewer are faster and give rougher
-// probabilities: 1,000 are within about 0.03. With n of them the arm that is
-// picked gets at least 1/(n+1), even if its chance was lower. So weighting by
-// 1/probability counts arms that rare for too little.
+// WithPropensitySamples returns a copy of the policy that uses n extra draws
+// to estimate selection probabilities, also called propensities.
+//
+// We only make these draws if you ask for probabilities, and by then
+// we've already chosen the arm. With 10,000 extra draws we're typically
+// within 0.01 of the true probability. Using 1,000 is faster and usually
+// gets us within 0.03.
+//
+// We count the draw that determined the choice, so the chosen arm's estimated
+// probability is at least 1/(n+1). If you weight observations by
+// 1/probability to evaluate another policy, you'll give too little weight to
+// choices whose true probability falls below that minimum.
 func (p ThompsonSampling) WithPropensitySamples(n int) ThompsonSampling {
 	p.propensitySamples = n
 	return p
@@ -32,8 +55,12 @@ func (p ThompsonSampling) check() error {
 	return checkCount("ThompsonSampling", "propensity samples", p.propensitySamples)
 }
 
+// SamplesNeeded returns 1 since the agent only needs one draw per arm to make
+// a choice.
 func (p ThompsonSampling) SamplesNeeded() int { return 1 }
 
+// Select returns the arm indices in decreasing order of the first draw for
+// each arm. See [Policy] for how to index samples.
 func (p ThompsonSampling) Select(samples [][][]float64, _ *rand.Rand, topK int) ([][]int, error) {
 	if err := p.check(); err != nil {
 		return nil, fmt.Errorf("bayesianbandits: %w", err)
@@ -57,9 +84,13 @@ func rankDraw(samples [][]float64, draw, k int) []int {
 	return best.arms
 }
 
-// SelectWithProbabilities counts how often each arm takes each slot, over the
-// deciding draw and the propensity samples, which come from draw. Counting the
-// deciding draw keeps a chosen arm's probability above zero.
+// SelectWithProbabilities returns the arm indices and estimates the
+// probability of each arm occupying each position.
+//
+// We count how often each arm occupies each position across the original
+// draw and the extra samples we get from draw. Since the original draw
+// counts, the probability of the arm we chose for each position is always
+// positive. SelectWithProbabilities returns an error if draw is nil.
 func (p ThompsonSampling) SelectWithProbabilities(samples [][][]float64, _ *rand.Rand, draw DrawFunc, topK int) ([][]int, [][][]float64, error) {
 	picks, err := p.Select(samples, nil, topK)
 	if err != nil {

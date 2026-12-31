@@ -22,6 +22,7 @@ While the API is still evolving, this library is already being used in productio
 * **Empirical Bayes estimators**: Automatic hyperparameter tuning via evidence maximization, for when you don't want to hand-tune priors or the environment may be non-stationary.
 * **Flexible**: Pick from a variety of policy algorithms, including Thompson sampling, upper confidence bound, epsilon-greedy, and information-directed sampling. Pick from a variety of prior distributions, including beta, gamma, normal, normal-inverse-gamma, and GLM posteriors.
 * **Extensible**: `bayesianbandits` provides simple interfaces for creating custom policies and priors.
+* **Serve from Go**: train in Python, save the agent to a file, and pull from it in a Go program. See [the Go package](go/bayesianbandits#readme).
 * **Well-tested**: `bayesianbandits` is well-tested, with nearly 100% test coverage.
 
 ## Compatibility
